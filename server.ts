@@ -8,7 +8,19 @@ const app = express();
 const server = createServer(app);
 const wss = new WebSocketServer({ server });
 
-const PORT = Number(process.env.PORT) || 3000;
+wss.on('error', error => {
+  console.error('[WSS Server Error]:', error);
+});
+server.on('error', error => {
+  console.error('[HTTP Server Error]:', error);
+});
+
+const rawPort = Number(process.env.PORT);
+const nginxPort = Number(process.env.NGINX_PORT);
+const PORT =
+  process.env.NODE_ENV !== 'production' && nginxPort && rawPort === nginxPort
+    ? Number(process.env.DEFAULT_APP_PORT) || 3000
+    : rawPort || 3000;
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const SCENES_DIR = path.resolve(DATA_DIR, 'scenes');
 const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
@@ -190,7 +202,10 @@ async function start() {
     });
   } else {
     const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({ server: { middlewareMode: true }, appType: 'spa' });
+    const vite = await createViteServer({
+      server: { middlewareMode: true, hmr: false },
+      appType: 'spa',
+    });
     app.use(vite.middlewares);
   }
 
