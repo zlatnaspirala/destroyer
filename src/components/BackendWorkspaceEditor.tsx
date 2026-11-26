@@ -30,6 +30,7 @@ interface BackendWorkspaceEditorProps {
   availableAnimations?: string[];
   activeAnimationName?: string;
   activePlayerSource?: string;
+  onUseCubicHero?: () => void;
 }
 
 export const BackendWorkspaceEditor: React.FC<BackendWorkspaceEditorProps> = ({
@@ -43,6 +44,7 @@ export const BackendWorkspaceEditor: React.FC<BackendWorkspaceEditorProps> = ({
   availableAnimations = [],
   activeAnimationName = '',
   activePlayerSource = 'Procedural Humanoid',
+  onUseCubicHero,
 }) => {
   const [expandedMeshes, setExpandedMeshes] = useState<Record<number, boolean>>({
     0: true,
@@ -314,6 +316,19 @@ export const BackendWorkspaceEditor: React.FC<BackendWorkspaceEditorProps> = ({
                 <Upload className="w-3.5 h-3.5" />
                 <span>Load Player .GLB Rig</span>
               </button>
+              {onUseCubicHero && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUseCubicHero();
+                    setMocapStatus('Switched to Cubic Hero (Custom)');
+                  }}
+                  className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs transition-all"
+                >
+                  <Box className="w-3.5 h-3.5" />
+                  <span>Use Cubic Hero (Custom)</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

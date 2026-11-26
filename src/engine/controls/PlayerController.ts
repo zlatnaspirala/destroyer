@@ -371,7 +371,13 @@ export class PlayerController {
       this.scratchPunchFwd[1] = 0;
       this.scratchPunchFwd[2] = -Math.cos(this.cameraTheta);
       const res = this.engine.physics.fireWeaponRay(this.scratchRayOrigin, this.scratchPunchFwd, 60.0);
-      this.engine.onWeaponFired(this.position, res.hitNpcId, res.hitPoliceCar);
+      this.engine.onWeaponFired(
+        this.position,
+        res.hitNpcId,
+        res.hitPoliceCar,
+        this.scratchPunchFwd[0],
+        this.scratchPunchFwd[2]
+      );
     }
     return true;
   }
@@ -632,7 +638,11 @@ export class PlayerController {
             this.lastPunchHitNames.push(hitRes.hitNames[h]);
           }
           for (let n = 0; n < hitRes.hitNPCIds.length; n++) {
-            this.engine.triggerNpcPunchReaction(hitRes.hitNPCIds[n]);
+            this.engine.triggerNpcPunchReaction(
+              hitRes.hitNPCIds[n],
+              this.scratchPunchFwd[0],
+              this.scratchPunchFwd[2]
+            );
           }
           if (hitRes.hitPoliceCar) {
             this.engine.onPoliceCarPunched();
@@ -964,9 +974,9 @@ export class PlayerController {
       this.engine.physics.updateVehicleCollider(car.colliderId, nextX, nextY, nextZ, car.rotationY);
     }
 
-    // World bounds safety clamp (expanded for Out-of-City Max Security Prison)
-    nextX = Math.max(-245, Math.min(260, nextX));
-    nextZ = Math.max(-265, Math.min(220, nextZ));
+    // World bounds safety clamp (expanded for Mega City, Stadium, Luna Park, Cemetery & Max Security Prison)
+    nextX = Math.max(-260, Math.min(420, nextX));
+    nextZ = Math.max(-268, Math.min(275, nextZ));
 
     car.position[0] = nextX;
     car.position[1] = nextY;

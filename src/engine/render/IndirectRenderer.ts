@@ -66,11 +66,12 @@ export class IndirectRenderer {
 
   // Settings
   public cullingEnabled = true;
-  public cullDistance = 150.0;
+  public cullDistance = 240.0;
   public subgroupsActive = false;
   public bloomEnabled = true;
   public ssrEnabled = false;
   public volumetricEnabled = false;
+  public trafficGridOverlay = true;
   public debugMode = 0; // 0=PBR, 1=Normals, 2=UVs, 3=Skinning, 4=Instances, 5=Roughness
   public waveFactor = 0.0;
   public morphWeights: [number, number, number] = [0, 0, 0];
@@ -89,7 +90,7 @@ export class IndirectRenderer {
   public dayNightPhase: 'DAWN' | 'DAY' | 'SUNSET' | 'NIGHT' = 'DAY';
   public shadowStrength = 0.72;
   public nightEmissiveBoost = 1.0;
-  public fogDensity = 0.0028;
+  public fogDensity = 0.00058;
   public skyHorizonColor: [number, number, number] = [0.24, 0.38, 0.58];
 
   private width = 800;
@@ -152,7 +153,7 @@ export class IndirectRenderer {
     this.device = this.deviceManager.getDevice();
     this.context = this.deviceManager.getContext();
     this.cullingEnabled = options.enableCulling;
-    this.cullDistance = options.cullDistance ?? 150.0;
+    this.cullDistance = options.cullDistance ?? 240.0;
 
     // Create textures & samplers
     this.createDefaultTexture();
@@ -453,14 +454,14 @@ export class IndirectRenderer {
     let sr = 0.025, sg = 0.035, sb = 0.075;
     let lr = 0.45, lg = 0.58, lb = 0.92, li = 0.45;
     let ar = 0.16, ag = 0.22, ab = 0.38, ai = 0.24;
-    let exp = 1.08, shStr = 0.42, emBoost = 2.4, fogD = 0.0042;
+    let exp = 1.08, shStr = 0.42, emBoost = 2.4, fogD = 0.00105;
 
     if (h < 4.5) {
       // Deep midnight
       sr = 0.025; sg = 0.035; sb = 0.075;
       lr = 0.45; lg = 0.58; lb = 0.92; li = 0.45;
       ar = 0.16; ag = 0.22; ab = 0.38; ai = 0.24;
-      exp = 1.08; shStr = 0.42; emBoost = 2.45; fogD = 0.0040;
+      exp = 1.08; shStr = 0.42; emBoost = 2.45; fogD = 0.00105;
     } else if (h < 6.25) {
       // Pre-dawn -> Golden/Rose Sunrise
       const t = (h - 4.5) / 1.75;
@@ -479,7 +480,7 @@ export class IndirectRenderer {
       exp = IndirectRenderer.smoothMix(1.08, 1.12, s);
       shStr = IndirectRenderer.smoothMix(0.42, 0.58, s);
       emBoost = IndirectRenderer.smoothMix(2.45, 1.45, s);
-      fogD = IndirectRenderer.smoothMix(0.0040, 0.0034, s);
+      fogD = IndirectRenderer.smoothMix(0.00105, 0.00085, s);
     } else if (h < 8.5) {
       // Sunrise -> Clear Morning
       const t = (h - 6.25) / 2.25;
@@ -498,7 +499,7 @@ export class IndirectRenderer {
       exp = IndirectRenderer.smoothMix(1.12, 1.15, s);
       shStr = IndirectRenderer.smoothMix(0.58, 0.72, s);
       emBoost = IndirectRenderer.smoothMix(1.45, 1.0, s);
-      fogD = IndirectRenderer.smoothMix(0.0034, 0.0026, s);
+      fogD = IndirectRenderer.smoothMix(0.00085, 0.00058, s);
     } else if (h < 16.0) {
       // Bright Day -> Noon Peak -> Afternoon
       const dayT = (h - 8.5) / 7.5;
@@ -517,7 +518,7 @@ export class IndirectRenderer {
       exp = 1.15;
       shStr = IndirectRenderer.smoothMix(0.72, 0.78, noonBell);
       emBoost = 1.0;
-      fogD = 0.0025;
+      fogD = 0.00055;
     } else if (h < 18.4) {
       // Late Afternoon -> Golden Sunset
       const t = (h - 16.0) / 2.4;
@@ -536,7 +537,7 @@ export class IndirectRenderer {
       exp = IndirectRenderer.smoothMix(1.15, 1.18, s);
       shStr = IndirectRenderer.smoothMix(0.72, 0.60, s);
       emBoost = IndirectRenderer.smoothMix(1.0, 1.75, s);
-      fogD = IndirectRenderer.smoothMix(0.0025, 0.0036, s);
+      fogD = IndirectRenderer.smoothMix(0.00055, 0.00090, s);
     } else if (h < 20.2) {
       // Sunset -> Blue Twilight / Dusk -> City Night
       const t = (h - 18.4) / 1.8;
@@ -555,13 +556,13 @@ export class IndirectRenderer {
       exp = IndirectRenderer.smoothMix(1.18, 1.08, s);
       shStr = IndirectRenderer.smoothMix(0.60, 0.42, s);
       emBoost = IndirectRenderer.smoothMix(1.75, 2.45, s);
-      fogD = IndirectRenderer.smoothMix(0.0036, 0.0040, s);
+      fogD = IndirectRenderer.smoothMix(0.00090, 0.00105, s);
     } else {
       // Night (20.2..24.0)
       sr = 0.025; sg = 0.035; sb = 0.075;
       lr = 0.45; lg = 0.58; lb = 0.92; li = 0.45;
       ar = 0.16; ag = 0.22; ab = 0.38; ai = 0.24;
-      exp = 1.08; shStr = 0.42; emBoost = 2.45; fogD = 0.0040;
+      exp = 1.08; shStr = 0.42; emBoost = 2.45; fogD = 0.00105;
     }
 
     this.skyHorizonColor[0] = sr;
@@ -843,7 +844,7 @@ export class IndirectRenderer {
       this.engineParamsData[24] = this.exposure;
       this.engineParamsData[25] = this.shadowStrength;
       this.engineParamsData[26] = this.fogDensity;
-      this.engineParamsData[27] = 0.0;
+      this.engineParamsData[27] = this.trafficGridOverlay ? 1.0 : 0.0;
 
       this.device.queue.writeBuffer(
         this.engineParamsBuffer!,

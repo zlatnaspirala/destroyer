@@ -143,6 +143,9 @@ export interface EngineStats {
   policeNearestDistMeters: number;
   policeEtaSeconds: number;
   policeCallerInfo: string;
+  policeSpotted: boolean;
+  policeHideSecondsLeft: number;
+  policeHideTotalSeconds: number;
   cityCitizenCount: number;
   cctvCameraCount: number;
   bigCrimeActive: boolean;
@@ -164,6 +167,34 @@ export interface EngineStats {
   weaponAmmo: number;
   gunShopNearby: boolean;
   activePatrolCount: number;
+  trafficGridOverlay: boolean;
+  currentDistrict: string;
+  stadiumScoreHome: number;
+  stadiumScoreAway: number;
+}
+
+export interface MinimapLandmark {
+  id: string;
+  label: string;
+  kind: 'stadium' | 'lunapark' | 'cemetery' | 'park' | 'police' | 'gunshop' | 'prison' | 'tower';
+  x: number;
+  z: number;
+  halfW: number;
+  halfD: number;
+}
+
+export interface MinimapSnapshot {
+  playerX: number;
+  playerZ: number;
+  playerRotY: number;
+  camTheta: number;
+  isDriving: boolean;
+  policeAlertActive: boolean;
+  bigCrimeActive: boolean;
+  ballX: number;
+  ballZ: number;
+  landmarks: MinimapLandmark[];
+  vehicles: { x: number; z: number; rotY: number; kind: 'police' | 'traffic' | 'parked'; activeAlert: boolean }[];
 }
 
 export interface DriveableVehicle {
@@ -181,6 +212,7 @@ export interface DriveableVehicle {
   health: number;
   maxHealth: number;
   impactCooldown: number;
+  isAiControlled?: boolean;
   entityIds: number[];
   colliderId: string;
 }

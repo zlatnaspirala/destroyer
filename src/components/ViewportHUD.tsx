@@ -9,6 +9,7 @@ import {
   Gamepad2,
   Layers,
   Moon,
+  Navigation,
   Pause,
   PhoneCall,
   Play,
@@ -16,7 +17,8 @@ import {
   Sun,
   Zap,
 } from 'lucide-react';
-import { EngineStats } from '../engine/core/Types';
+import { EngineStats, MinimapSnapshot } from '../engine/core/Types';
+import { Minimap } from './Minimap';
 
 interface ViewportHUDProps {
   stats: EngineStats;
@@ -39,6 +41,8 @@ interface ViewportHUDProps {
   onPickUpGarbage?: () => void;
   onGunShopInteract?: () => void;
   onFireWeapon?: () => void;
+  onToggleTrafficGrid?: () => void;
+  getMinimapSnapshot?: () => MinimapSnapshot | null;
 }
 
 const formatMmSs = (sec: number): string => {
@@ -68,6 +72,8 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
   onPickUpGarbage,
   onGunShopInteract,
   onFireWeapon,
+  onToggleTrafficGrid,
+  getMinimapSnapshot,
 }) => {
   const totalMins = Math.round((stats.timeOfDayHours ?? 10.5) * 60) % (24 * 60);
   const hh = String(Math.floor(totalMins / 60)).padStart(2, '0');
@@ -332,6 +338,26 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
                 </div>
               </div>
 
+              {onToggleTrafficGrid && (
+                <div className="pt-1 border-t border-zinc-800/60 flex items-center justify-between">
+                  <span className="text-[10px] text-zinc-400 flex items-center gap-1">
+                    <Navigation className="w-3 h-3 text-emerald-400" /> Lane Arrows
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onToggleTrafficGrid}
+                    className={`px-1.5 py-0.5 text-[9px] rounded font-mono font-bold transition-colors ${
+                      stats.trafficGridOverlay
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                        : 'bg-zinc-900 text-zinc-400 border border-zinc-800 hover:text-zinc-200'
+                    }`}
+                    title="Toggle static painted white mandatory-direction lane arrows (Obavezan Smer)"
+                  >
+                    {stats.trafficGridOverlay ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+              )}
+
               <div className="pt-1.5 border-t border-zinc-800/60 flex items-center justify-between">
                 <span className="text-[10px] text-zinc-400 flex items-center gap-1">
                   <CameraIcon className="w-3 h-3 text-cyan-400" /> Cam Mode
@@ -481,6 +507,16 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
             <div className="bg-emerald-950/90 border border-emerald-500/60 rounded-lg px-3 py-1 text-[11px] font-mono text-emerald-200 shadow-lg backdrop-blur-md pointer-events-none">
               PROBATION CLEANUP: <strong>{stats.socialWorkCollected}/{stats.socialWorkRequired}</strong> PERIPHERY GARBAGE
             </div>
+          )}
+
+          {/* Live Tactical Minimap (Radar / Full City Overview + Stadium Match Scoreboard) */}
+          {getMinimapSnapshot && (
+            <Minimap
+              getSnapshot={getMinimapSnapshot}
+              currentDistrict={stats.currentDistrict}
+              stadiumScoreHome={stats.stadiumScoreHome}
+              stadiumScoreAway={stats.stadiumScoreAway}
+            />
           )}
         </div>
       )}
@@ -683,33 +719,48 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
         </div>
       )}
 
-      {/* 911 Police Dispatch & Surveillance Alert Banner */}
-      {stats.policeAlertActive && !isCustodyLocked && (
-        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex items-center gap-3 bg-zinc-950/92 border border-rose-500/70 rounded-xl px-3.5 py-2 shadow-2xl font-mono text-xs backdrop-blur-md">
-          <div className="flex items-center gap-1.5 text-rose-400 font-bold animate-pulse">
-            <ShieldAlert className="w-4 h-4 text-rose-400" />
-            <span>{stats.bigCrimeActive ? 'BIG CRIME · WANTED' : '911 DISPATCH'}</span>
-          </div>
-          <span className="text-amber-300 font-bold tracking-widest">
-            {'★'.repeat(Math.max(1, Math.min(5, stats.policeWantedLevel)))}
-          </span>
-          {stats.bigCrimeActive && (
-            <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white font-bold text-[10px]">
-              BILLBOARDS ACTIVE
+      {/* 911 Police Dispatch, Line-of-Sight Stealth & Hide Countdown Banner */}
+      {stats.policeAlertActive && !isCustodyLocked && (() => {
+        const hideSecs = Math.max(0, Math.round(stats.policeHideSecondsLeft));
+        const hideMins = Math.floor(hideSecs / 60);
+        const hideRemSecs = hideSecs % 60;
+        const hideTimerStr = `${String(hideMins).padStart(2, '0')}:${String(hideRemSecs).padStart(2, '0')}`;
+        return (
+          <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex flex-wrap items-center justify-center gap-2.5 bg-zinc-950/92 border border-rose-500/70 rounded-xl px-3.5 py-2 shadow-2xl font-mono text-xs backdrop-blur-md">
+            <div className="flex items-center gap-1.5 text-rose-400 font-bold animate-pulse">
+              <ShieldAlert className="w-4 h-4 text-rose-400" />
+              <span>{stats.bigCrimeActive ? 'BIG CRIME · WANTED' : '911 DISPATCH'}</span>
+            </div>
+            <span className="text-amber-300 font-bold tracking-widest">
+              {'★'.repeat(Math.max(1, Math.min(5, stats.policeWantedLevel)))}
             </span>
-          )}
-          <span className="text-zinc-600">|</span>
-          <span className="flex items-center gap-1 text-sky-300">
-            <PhoneCall className="w-3.5 h-3.5 text-sky-400" />
-            <span className="truncate max-w-[190px]">{stats.policeCallerInfo || 'Mobile 911 Report'}</span>
-          </span>
-          <span className="text-zinc-600 hidden sm:inline">|</span>
-          <span className="text-rose-200 hidden sm:inline">
-            Units: <strong>{stats.policeDispatchCount}</strong> · ETA{' '}
-            <strong className="text-amber-300">{stats.policeEtaSeconds}s</strong> ({stats.policeNearestDistMeters}m)
-          </span>
-        </div>
-      )}
+            {stats.policeSpotted ? (
+              <span className="px-1.5 py-0.5 rounded bg-rose-600/90 text-white font-bold text-[10px]">
+                SPOTTED · BREAK SIGHT &amp; HIDE ({hideTimerStr} PAUSED)
+              </span>
+            ) : (
+              <span className="px-1.5 py-0.5 rounded bg-emerald-600/90 text-white font-bold text-[10px]">
+                HIDDEN IN COVER · EVADE {hideTimerStr}
+              </span>
+            )}
+            {stats.bigCrimeActive && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-600/90 text-white font-bold text-[10px]">
+                BILLBOARDS
+              </span>
+            )}
+            <span className="text-zinc-600">|</span>
+            <span className="flex items-center gap-1 text-sky-300">
+              <PhoneCall className="w-3.5 h-3.5 text-sky-400" />
+              <span className="truncate max-w-[170px]">{stats.policeCallerInfo || 'Mobile 911 Report'}</span>
+            </span>
+            <span className="text-zinc-600 hidden sm:inline">|</span>
+            <span className="text-rose-200 hidden sm:inline">
+              Units: <strong>{stats.policeDispatchCount}</strong> · ETA{' '}
+              <strong className="text-amber-300">{stats.policeEtaSeconds}s</strong> ({stats.policeNearestDistMeters}m)
+            </span>
+          </div>
+        );
+      })()}
 
       {/* Mobile Touch Joystick & Action Buttons (Hidden during arrest custody lock & paper modal) */}
       {!isCustodyLocked && stats.custodyStage !== 'RELEASE_PAPER' && (

@@ -188,7 +188,8 @@ export class VertexAnimationController {
     clipNameOrIndex: string | number,
     timeSec: number,
     outJointMatrices?: Float32Array,
-    jointMatrixOffset = 0
+    jointMatrixOffset = 0,
+    loop = false
   ): void {
     const targetBuffer = outJointMatrices || this.entityManager?.jointMatrices;
     if (!targetBuffer) return;
@@ -215,8 +216,10 @@ export class VertexAnimationController {
     }
 
     if (clip && clip.duration > 0) {
-      const clampedTime = Math.max(0, Math.min(clip.duration, timeSec));
-      this.evaluateClip(clip, clampedTime, targetBuffer, jointMatrixOffset);
+      const evalTime = loop
+        ? ((timeSec % clip.duration) + clip.duration) % clip.duration
+        : Math.max(0, Math.min(clip.duration, timeSec));
+      this.evaluateClip(clip, evalTime, targetBuffer, jointMatrixOffset);
     }
   }
 

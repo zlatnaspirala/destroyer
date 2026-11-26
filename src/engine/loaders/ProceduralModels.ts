@@ -1749,13 +1749,107 @@ export class ProceduralModels {
     const idleClip = BVHLoader.createIdleClip();
     const punchClip = BVHLoader.createPunchClip();
 
+    const ragAirClip: AnimationClip = {
+      name: 'Mixamo_Ragdoll_Airborne',
+      duration: 1.0,
+      channels: [
+        {
+          targetNode: 1,
+          path: 'rotation',
+          interpolation: 'LINEAR',
+          times: new Float32Array([0, 0.25, 0.5, 0.75, 1.0]),
+          values: new Float32Array([
+            -0.38, 0, 0.14, 0.91,
+            0.25, 0, 0.12, 0.96,
+            -0.42, 0, 0.16, 0.89,
+            0.22, 0, 0.12, 0.97,
+            -0.38, 0, 0.14, 0.91,
+          ]),
+        },
+        {
+          targetNode: 2,
+          path: 'rotation',
+          interpolation: 'LINEAR',
+          times: new Float32Array([0, 0.25, 0.5, 0.75, 1.0]),
+          values: new Float32Array([
+            0.25, 0, -0.14, 0.96,
+            -0.40, 0, -0.16, 0.90,
+            0.28, 0, -0.12, 0.95,
+            -0.36, 0, -0.15, 0.92,
+            0.25, 0, -0.14, 0.96,
+          ]),
+        },
+        {
+          targetNode: 3,
+          path: 'rotation',
+          interpolation: 'LINEAR',
+          times: new Float32Array([0, 0.25, 0.5, 0.75, 1.0]),
+          values: new Float32Array([
+            -0.45, 0, -0.35, 0.82,
+            0.30, 0, -0.45, 0.84,
+            -0.52, 0, -0.30, 0.80,
+            0.25, 0, -0.42, 0.87,
+            -0.45, 0, -0.35, 0.82,
+          ]),
+        },
+        {
+          targetNode: 4,
+          path: 'rotation',
+          interpolation: 'LINEAR',
+          times: new Float32Array([0, 0.25, 0.5, 0.75, 1.0]),
+          values: new Float32Array([
+            0.30, 0, 0.42, 0.85,
+            -0.48, 0, 0.34, 0.81,
+            0.35, 0, 0.45, 0.82,
+            -0.42, 0, 0.32, 0.85,
+            0.30, 0, 0.42, 0.85,
+          ]),
+        },
+      ],
+    };
+
+    const ragGroundClip: AnimationClip = {
+      name: 'Mixamo_Ragdoll_Ground',
+      duration: 1.2,
+      channels: [
+        {
+          targetNode: 1,
+          path: 'rotation',
+          interpolation: 'LINEAR',
+          times: new Float32Array([0, 1.2]),
+          values: new Float32Array([-0.14, 0, 0.16, 0.97, -0.14, 0, 0.16, 0.97]),
+        },
+        {
+          targetNode: 2,
+          path: 'rotation',
+          interpolation: 'LINEAR',
+          times: new Float32Array([0, 1.2]),
+          values: new Float32Array([0.12, 0, -0.18, 0.97, 0.12, 0, -0.18, 0.97]),
+        },
+        {
+          targetNode: 3,
+          path: 'rotation',
+          interpolation: 'LINEAR',
+          times: new Float32Array([0, 1.2]),
+          values: new Float32Array([-0.22, 0, -0.52, 0.82, -0.22, 0, -0.52, 0.82]),
+        },
+        {
+          targetNode: 4,
+          path: 'rotation',
+          interpolation: 'LINEAR',
+          times: new Float32Array([0, 1.2]),
+          values: new Float32Array([0.18, 0, 0.48, 0.86, 0.18, 0, 0.48, 0.86]),
+        },
+      ],
+    };
+
     return {
       primitive,
       joints,
       clip,
       jumpClip,
       idleClip,
-      allClips: [clip, jumpClip, idleClip, punchClip],
+      allClips: [clip, jumpClip, idleClip, punchClip, ragAirClip, ragGroundClip],
     };
   }
 
@@ -1771,6 +1865,300 @@ export class ProceduralModels {
     allClips: AnimationClip[];
   } {
     return ProceduralModels.createHumanBodyFromOBJ();
+  }
+
+  /**
+   * Stylized multi-primitive articulated Cubic Custom Character ("Cubic Hero / Street Citizen").
+   * 5 parts (Shoes, Pants, Jacket, Skin, Hair) skinned to a clean 5-joint rig (Y=0..1.80m)
+   * matching Walk, Jump, Idle, Punch, Phone Call, and Ragdoll animation clips.
+   */
+  static createCubicCustomCharacter(): {
+    primitives: ParsedGLBPrimitive[];
+    joints: SkeletonJoint[];
+    clips: AnimationClip[];
+    allClips: AnimationClip[];
+  } {
+    const buildSkinnedPart = (
+      partName: string,
+      baseColor: [number, number, number, number],
+      roughness: number,
+      metallic: number,
+      boxes: { center: [number, number, number]; size: [number, number, number]; jointIdx: number }[]
+    ): ParsedGLBPrimitive => {
+      const positions: number[] = [];
+      const normals: number[] = [];
+      const uvs: number[] = [];
+      const indices: number[] = [];
+      const joints: number[] = [];
+      const weights: number[] = [];
+
+      const faceNormals = [
+        [0, 0, 1],
+        [0, 0, -1],
+        [0, 1, 0],
+        [0, -1, 0],
+        [1, 0, 0],
+        [-1, 0, 0],
+      ];
+
+      for (const b of boxes) {
+        const baseIdx = positions.length / 3;
+        const [cx, cy, cz] = b.center;
+        const hx = b.size[0] * 0.5;
+        const hy = b.size[1] * 0.5;
+        const hz = b.size[2] * 0.5;
+
+        const verts = [
+          // Front (+Z)
+          cx - hx, cy - hy, cz + hz,  cx + hx, cy - hy, cz + hz,  cx + hx, cy + hy, cz + hz,  cx - hx, cy + hy, cz + hz,
+          // Back (-Z)
+          cx - hx, cy - hy, cz - hz,  cx - hx, cy + hy, cz - hz,  cx + hx, cy + hy, cz - hz,  cx + hx, cy - hy, cz - hz,
+          // Top (+Y)
+          cx - hx, cy + hy, cz - hz,  cx - hx, cy + hy, cz + hz,  cx + hx, cy + hy, cz + hz,  cx + hx, cy + hy, cz - hz,
+          // Bottom (-Y)
+          cx - hx, cy - hy, cz - hz,  cx + hx, cy - hy, cz - hz,  cx + hx, cy - hy, cz + hz,  cx - hx, cy - hy, cz + hz,
+          // Right (+X)
+          cx + hx, cy - hy, cz - hz,  cx + hx, cy + hy, cz - hz,  cx + hx, cy + hy, cz + hz,  cx + hx, cy - hy, cz + hz,
+          // Left (-X)
+          cx - hx, cy - hy, cz - hz,  cx - hx, cy - hy, cz + hz,  cx - hx, cy + hy, cz + hz,  cx - hx, cy + hy, cz - hz,
+        ];
+
+        for (let f = 0; f < 6; f++) {
+          const fn = faceNormals[f];
+          for (let v = 0; v < 4; v++) {
+            const vi = (f * 4 + v) * 3;
+            positions.push(verts[vi], verts[vi + 1], verts[vi + 2]);
+            normals.push(fn[0], fn[1], fn[2]);
+            uvs.push(v === 1 || v === 2 ? 1 : 0, v >= 2 ? 1 : 0);
+            joints.push(b.jointIdx, 0, 0, 0);
+            weights.push(1.0, 0.0, 0.0, 0.0);
+          }
+          const off = baseIdx + f * 4;
+          indices.push(off, off + 1, off + 2, off, off + 2, off + 3);
+        }
+      }
+
+      return {
+        name: partName,
+        positions: new Float32Array(positions),
+        normals: new Float32Array(normals),
+        uvs: new Float32Array(uvs),
+        indices: new Uint32Array(indices),
+        joints: new Uint32Array(joints),
+        weights: new Float32Array(weights),
+        boundingRadius: 1.9,
+        material: {
+          baseColor,
+          emissiveColor: [0, 0, 0, 0],
+          roughness,
+          metallic,
+          ao: 1.0,
+          alphaCutoff: 0.5,
+        },
+      };
+    };
+
+    // Primitive 0: Chunky Cubic Sneakers (Joints 1 & 2)
+    const shoesPrim = buildSkinnedPart(
+      'Cubic_Shoes',
+      [0.12, 0.13, 0.16, 1.0],
+      0.62,
+      0.12,
+      [
+        { center: [-0.11, 0.075, 0.03], size: [0.18, 0.15, 0.28], jointIdx: 1 },
+        { center: [0.11, 0.075, 0.03], size: [0.18, 0.15, 0.28], jointIdx: 2 },
+      ]
+    );
+
+    // Primitive 1: Street Trousers / Pelvis (Joints 0, 1, 2)
+    const pantsPrim = buildSkinnedPart(
+      'Cubic_Pants',
+      [0.18, 0.28, 0.48, 1.0],
+      0.72,
+      0.06,
+      [
+        { center: [-0.11, 0.50, 0.0], size: [0.175, 0.70, 0.18], jointIdx: 1 },
+        { center: [0.11, 0.50, 0.0], size: [0.175, 0.70, 0.18], jointIdx: 2 },
+        { center: [0.0, 0.87, 0.0], size: [0.42, 0.10, 0.22], jointIdx: 0 },
+      ]
+    );
+
+    // Primitive 2: Layered Bomber Jacket Torso & Sleeves (Joints 0, 3, 4) — Tintable per Citizen!
+    const jacketPrim = buildSkinnedPart(
+      'Cubic_Jacket',
+      [0.88, 0.88, 0.90, 1.0],
+      0.55,
+      0.10,
+      [
+        { center: [0.0, 1.15, 0.0], size: [0.46, 0.48, 0.25], jointIdx: 0 },
+        { center: [0.0, 1.40, -0.01], size: [0.34, 0.07, 0.23], jointIdx: 0 },
+        { center: [-0.31, 1.16, 0.0], size: [0.155, 0.42, 0.165], jointIdx: 3 },
+        { center: [0.31, 1.16, 0.0], size: [0.155, 0.42, 0.165], jointIdx: 4 },
+      ]
+    );
+
+    // Primitive 3: Cubic Neck, Sculpted Head & Fists (Joints 0, 3, 4)
+    const skinPrim = buildSkinnedPart(
+      'Cubic_Skin',
+      [0.88, 0.68, 0.54, 1.0],
+      0.64,
+      0.02,
+      [
+        { center: [0.0, 1.43, 0.0], size: [0.14, 0.09, 0.14], jointIdx: 0 },
+        { center: [0.0, 1.61, 0.0], size: [0.31, 0.29, 0.30], jointIdx: 0 },
+        { center: [-0.31, 0.88, 0.0], size: [0.135, 0.16, 0.14], jointIdx: 3 },
+        { center: [0.31, 0.88, 0.0], size: [0.135, 0.16, 0.14], jointIdx: 4 },
+      ]
+    );
+
+    // Primitive 4: Stylized Cubic Hair Crest & Bold Brow/Eyes Contrast (Joint 0)
+    const hairPrim = buildSkinnedPart(
+      'Cubic_Hair',
+      [0.14, 0.12, 0.15, 1.0],
+      0.68,
+      0.08,
+      [
+        { center: [0.0, 1.775, 0.01], size: [0.34, 0.09, 0.33], jointIdx: 0 },
+        { center: [0.0, 1.66, -0.145], size: [0.32, 0.16, 0.05], jointIdx: 0 },
+        { center: [-0.075, 1.62, 0.156], size: [0.07, 0.04, 0.02], jointIdx: 0 },
+        { center: [0.075, 1.62, 0.156], size: [0.07, 0.04, 0.02], jointIdx: 0 },
+      ]
+    );
+
+    const idMat = () => new Float32Array([1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1]);
+    const joints: SkeletonJoint[] = [
+      {
+        name: 'Human_TorsoPelvis',
+        parentIndex: -1,
+        inverseBindMatrix: idMat(),
+        localMatrix: idMat(),
+        worldMatrix: idMat(),
+      },
+      {
+        name: 'Human_LeftLeg',
+        parentIndex: 0,
+        initialTranslation: [-0.11, 0.86, 0],
+        inverseBindMatrix: new Float32Array([1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0.11, -0.86, 0, 1]),
+        localMatrix: new Float32Array([1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  -0.11, 0.86, 0, 1]),
+        worldMatrix: new Float32Array([1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  -0.11, 0.86, 0, 1]),
+      },
+      {
+        name: 'Human_RightLeg',
+        parentIndex: 0,
+        initialTranslation: [0.11, 0.86, 0],
+        inverseBindMatrix: new Float32Array([1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  -0.11, -0.86, 0, 1]),
+        localMatrix: new Float32Array([1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0.11, 0.86, 0, 1]),
+        worldMatrix: new Float32Array([1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0.11, 0.86, 0, 1]),
+      },
+      {
+        name: 'Human_LeftArm',
+        parentIndex: 0,
+        initialTranslation: [-0.31, 1.34, 0],
+        inverseBindMatrix: new Float32Array([1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0.31, -1.34, 0, 1]),
+        localMatrix: new Float32Array([1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  -0.31, 1.34, 0, 1]),
+        worldMatrix: new Float32Array([1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  -0.31, 1.34, 0, 1]),
+      },
+      {
+        name: 'Human_RightArm',
+        parentIndex: 0,
+        initialTranslation: [0.31, 1.34, 0],
+        inverseBindMatrix: new Float32Array([1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  -0.31, -1.34, 0, 1]),
+        localMatrix: new Float32Array([1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0.31, 1.34, 0, 1]),
+        worldMatrix: new Float32Array([1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0.31, 1.34, 0, 1]),
+      },
+    ];
+
+    const walkClip: AnimationClip = {
+      name: 'Human_Walk_Cycle',
+      duration: 0.8,
+      channels: [
+        {
+          targetNode: 1,
+          path: 'rotation',
+          interpolation: 'LINEAR',
+          times: new Float32Array([0, 0.2, 0.4, 0.6, 0.8]),
+          values: new Float32Array([
+            0, 0, 0, 1,
+            0.34, 0, 0, 0.94,
+            0, 0, 0, 1,
+            -0.34, 0, 0, 0.94,
+            0, 0, 0, 1,
+          ]),
+        },
+        {
+          targetNode: 2,
+          path: 'rotation',
+          interpolation: 'LINEAR',
+          times: new Float32Array([0, 0.2, 0.4, 0.6, 0.8]),
+          values: new Float32Array([
+            0, 0, 0, 1,
+            -0.34, 0, 0, 0.94,
+            0, 0, 0, 1,
+            0.34, 0, 0, 0.94,
+            0, 0, 0, 1,
+          ]),
+        },
+        {
+          targetNode: 3,
+          path: 'rotation',
+          interpolation: 'LINEAR',
+          times: new Float32Array([0, 0.2, 0.4, 0.6, 0.8]),
+          values: new Float32Array([
+            0, 0, 0, 1,
+            -0.32, 0, 0, 0.95,
+            0, 0, 0, 1,
+            0.32, 0, 0, 0.95,
+            0, 0, 0, 1,
+          ]),
+        },
+        {
+          targetNode: 4,
+          path: 'rotation',
+          interpolation: 'LINEAR',
+          times: new Float32Array([0, 0.2, 0.4, 0.6, 0.8]),
+          values: new Float32Array([
+            0, 0, 0, 1,
+            0.32, 0, 0, 0.95,
+            0, 0, 0, 1,
+            -0.32, 0, 0, 0.95,
+            0, 0, 0, 1,
+          ]),
+        },
+      ],
+    };
+
+    const phoneClip: AnimationClip = {
+      name: 'Cubic_Phone_Call',
+      duration: 1.6,
+      channels: [
+        {
+          targetNode: 3, // Raise left/phone arm upward toward head
+          path: 'rotation',
+          interpolation: 'LINEAR',
+          times: new Float32Array([0, 0.8, 1.6]),
+          values: new Float32Array([
+            -0.84, 0.14, 0.16, 0.50,
+            -0.86, 0.16, 0.18, 0.45,
+            -0.84, 0.14, 0.16, 0.50,
+          ]),
+        },
+      ],
+    };
+
+    const jumpClip = BVHLoader.createJumpClip();
+    const idleClip = BVHLoader.createIdleClip();
+    const punchClip = BVHLoader.createPunchClip();
+    const baseClips = ProceduralModels.createHumanBodyFromOBJ().allClips;
+    const ragAirClip = baseClips.find((c) => c.name === 'Mixamo_Ragdoll_Airborne')!;
+    const ragGroundClip = baseClips.find((c) => c.name === 'Mixamo_Ragdoll_Ground')!;
+    const allClips = [walkClip, jumpClip, idleClip, punchClip, phoneClip, ragAirClip, ragGroundClip];
+
+    return {
+      primitives: [shoesPrim, pantsPrim, jacketPrim, skinPrim, hairPrim],
+      joints,
+      clips: allClips,
+      allClips,
+    };
   }
 
   /**

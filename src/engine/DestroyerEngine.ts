@@ -12,10 +12,10 @@ import { Camera } from './camera/Camera';
 import { PlayerController } from './controls/PlayerController';
 import { DeviceManager } from './core/Device';
 import { FlatEntityManager } from './core/FlatEntityManager';
-import { DestroyerConfig, DriveableVehicle, EngineStats } from './core/Types';
+import { DestroyerConfig, DriveableVehicle, EngineStats, MinimapLandmark, MinimapSnapshot } from './core/Types';
 import { FREE_3D_ASSETS_CATALOG, Free3DAssetEntry } from './loaders/FreeAssetCatalog';
 import { GLBLoader, GLBParseResult, GLBTextureImage, ParsedGLBPrimitive } from './loaders/GLBLoader';
-import { CityBuilder } from './loaders/CityBuilder';
+import { CityBuilder, StadiumMatchData } from './loaders/CityBuilder';
 import { ProceduralModels } from './loaders/ProceduralModels';
 import { Mat4 } from './math/Mat4';
 import { IndirectRenderer } from './render/IndirectRenderer';
@@ -41,6 +41,7 @@ export class DestroyerEngine {
   public animController: VertexAnimationController;
   public npcAnimController: VertexAnimationController;
   public citizenAnimController: VertexAnimationController;
+  public cubicAnimController: VertexAnimationController;
   public playerController: PlayerController;
   public physics: JoltPhysics;
 
@@ -100,6 +101,9 @@ export class DestroyerEngine {
     policeNearestDistMeters: 0,
     policeEtaSeconds: 0,
     policeCallerInfo: '',
+    policeSpotted: false,
+    policeHideSecondsLeft: 0,
+    policeHideTotalSeconds: 0,
     cityCitizenCount: 0,
     cctvCameraCount: 0,
     bigCrimeActive: false,
@@ -121,6 +125,10 @@ export class DestroyerEngine {
     socialWorkCollected: 0,
     socialWorkRequired: 5,
     garbageNearby: false,
+    trafficGridOverlay: true,
+    currentDistrict: 'Downtown Core',
+    stadiumScoreHome: 0,
+    stadiumScoreAway: 0,
   };
 
   private currentCanvas: HTMLCanvasElement | null = null;
@@ -138,6 +146,7 @@ export class DestroyerEngine {
 
   private customPlayerGLB: { buffer: ArrayBuffer; name: string } | null = null;
   private customNpcGLB: { buffer: ArrayBuffer; name: string } | null = null;
+  private preferCubicPlayer = false;
   private isCustomPlayerRig = false;
   private playerWalkClipName = 'Human_Walk_Cycle';
   private playerIdleClipName: string | null = 'BVH_Idle_Mocap';
@@ -154,7 +163,7 @@ export class DestroyerEngine {
   private npcBasePos: [number, number, number] = [-2.5, 0.45, 16.82];
   public activeNpcSourceLabel = 'Procedural Sitting Worker';
 
-  // Scaled & Colored Remy Street Citizens + Police Officers + 15 Police Cars + 18 CCTV Cameras (zero alloc)
+  // Scaled & Colored Remy + Cubic Custom Street Citizens + Police Officers + Traffic + 15 Police Cars + 18 CCTV Cameras (zero alloc)
   private citizenJointOffset = 0;
   private citizenJointCount = 0;
   private citizenHasSkinning = false;
@@ -162,10 +171,20 @@ export class DestroyerEngine {
   private citizenWalkClipName: string | null = null;
   private citizenPhoneClipName: string | null = null;
   private citizenPunchClipName: string | null = null;
+  private citizenRagdollAirClipName: string | null = null;
+  private citizenRagdollGroundClipName: string | null = null;
+  private cubicJointOffset = 0;
+  private cubicJointCount = 0;
+  private cubicHasSkinning = false;
+  private cubicTrackCount = 6; // 0:WalkA, 1:WalkB, 2:WalkFast, 3:PhoneCall, 4:Punch, 5:Idle
   private citizenSimTime = 0;
   private citizenAgents: {
     id: string;
     name: string;
+    rigType: 'remy' | 'cubic';
+    trait: 'FLEE' | 'FIGHTER' | 'CALLER';
+    propKind: 'briefcase' | 'backpack' | 'cap' | 'sunglasses' | 'coffee' | 'hardhat' | 'wrench' | 'headphones';
+    propEntityId: number;
     entityIds: number[];
     phoneEntityId: number;
     x: number;
@@ -179,10 +198,39 @@ export class DestroyerEngine {
     maxBound: number;
     dir: 1 | -1;
     walkTrackOffset: number;
+    fastWalkTrackOffset: number;
     phoneTrackOffset: number;
+    punchTrackOffset: number;
+    idleTrackOffset: number;
+    ragdollJointOffset: number;
     stumbleTimer: number;
+    animPauseTimer: number;
+    pushVelX: number;
+    pushVelZ: number;
     phoneCallTimer: number;
+    fleeTimer: number;
+    aggroTimer: number;
+    punchSwingTimer: number;
+    attackCooldown: number;
     usingPhoneTrack: boolean;
+    usingPunchTrack: boolean;
+    usingIdleTrack: boolean;
+    usingRagdollTrack: boolean;
+    ragdollActive: boolean;
+    ragdollTimer: number;
+    ragdollAge: number;
+    ragdollHitCooldown: number;
+    ragdollComX: number;
+    ragdollComY: number;
+    ragdollComZ: number;
+    ragdollVx: number;
+    ragdollVy: number;
+    ragdollVz: number;
+    ragdollPitch: number;
+    ragdollRoll: number;
+    ragdollAngVelX: number;
+    ragdollAngVelY: number;
+    ragdollAngVelZ: number;
     punchTarget: import('./physics/JoltPhysics').NPCPunchTarget;
   }[] = [];
   private policeOfficers: {
@@ -202,7 +250,24 @@ export class DestroyerEngine {
     scaleY: number;
     trackOffset: number;
     punchTrackOffset: number;
+    ragdollJointOffset: number;
     usingPunchTrack: boolean;
+    usingRagdollTrack: boolean;
+    ragdollActive: boolean;
+    ragdollTimer: number;
+    ragdollAge: number;
+    ragdollHitCooldown: number;
+    ragdollComX: number;
+    ragdollComY: number;
+    ragdollComZ: number;
+    ragdollVx: number;
+    ragdollVy: number;
+    ragdollVz: number;
+    ragdollPitch: number;
+    ragdollRoll: number;
+    ragdollAngVelX: number;
+    ragdollAngVelY: number;
+    ragdollAngVelZ: number;
     stumbleTimer: number;
     kickCooldown: number;
     firstPunchLanded: boolean;
@@ -227,6 +292,7 @@ export class DestroyerEngine {
     pursuitSpeed: number;
     evadeTimer: number;
     evadeSign: number;
+    patrolTurnCooldown: number;
     ramCooldown: number;
     dispatched: boolean;
     deployedThisAlert: boolean;
@@ -237,6 +303,17 @@ export class DestroyerEngine {
     homeZ: number;
     homeRotY: number;
     blockedTimer: number;
+    loopSampleX: number;
+    loopSampleZ: number;
+    loopWindowTimer: number;
+    loopCumYaw: number;
+    lastTrackYaw: number;
+    loopEscapeTimer: number;
+    loopBreakTargetX: number;
+    loopBreakTargetZ: number;
+    forceDirectTarget: boolean;
+    lastIntersectionKey: number;
+    patrolTurnSeed: number;
   }[] = [];
   private cctvNodes: {
     id: string;
@@ -254,6 +331,11 @@ export class DestroyerEngine {
   // Police Dispatch, Continuous Visual Arrest, Police Station Jail (2:00), Obligations & Periphery Garbage
   private policeAlertActive = false;
   private policeAlertTimer = 0;
+  private policeHideTotalSeconds = 0;
+  private policeSpotted = false;
+  private lastKnownPlayerX = 0;
+  private lastKnownPlayerY = 0;
+  private lastKnownPlayerZ = 25;
   private policeWantedLevel = 0;
   private policeDispatchCount = 0;
   private policeCallerInfo = '';
@@ -263,6 +345,9 @@ export class DestroyerEngine {
   private bigCrimeActive = false;
   private policeSirenWarningActive = false;
   private policeSirenCountdown = 0;
+  private static readonly POLICE_OFFICER_SIGHT_RADIUS = 30.0;
+  private static readonly POLICE_CAR_SIGHT_RADIUS = 48.0;
+  private static readonly CCTV_SIGHT_RADIUS = 22.0;
   private isJailed = false;
   private jailTimeLeft = 0;
   private jailLocationName = '';
@@ -293,6 +378,7 @@ export class DestroyerEngine {
   private custodyDriveWaypointCount = 0;
   private custodyDriveWaypointIdx = 0;
   private custodyDriveStuckTimer = 0;
+  private custodyDriveTotalTimer = 0;
   private custodyWalkWaypointsX = new Float64Array(6);
   private custodyWalkWaypointsZ = new Float64Array(6);
   private custodyWalkWaypointCount = 0;
@@ -317,12 +403,158 @@ export class DestroyerEngine {
   private policeJailGateEntityId = -1;
   private policeJailGateOpenFactor = 1.0;
 
-  // Zero-alloc scratch helpers for citizens, police officers, CCTV & dispatch
+  // Zero-alloc scratch helpers for citizens, police officers, CCTV, clouds & dispatch
   private tempCitizenMat = Mat4.create();
   private scratchPhoneMat = Mat4.create();
+  private scratchPropMat = Mat4.create();
+  private scratchFireMat = Mat4.create();
   private scratchCctvMat = Mat4.create();
+  private tempCloudMat = Mat4.create();
   private scratchAgentPos: [number, number, number] = [0, 0, 0];
   private scratchAgentDisp: [number, number, number] = [0, 0, 0];
+  private trafficCarAgents: {
+    vehicle: DriveableVehicle;
+    vehicleIndex: number;
+    patrolAxis: 'x' | 'z';
+    laneCoord: number;
+    patrolDir: 1 | -1;
+    speed: number;
+    lastIntersectionKey: number;
+    turnCooldown: number;
+    turnSeed: number;
+    stunTimer: number;
+    prevHealth: number;
+    stuckTimer: number;
+    lastSampleX: number;
+    lastSampleZ: number;
+  }[] = [];
+  private semaphoreNodes: {
+    avIdx: number;
+    stIdx: number;
+    phaseOffset: number;
+    cycleSeconds: number;
+    ewRedId: number;
+    ewYellowId: number;
+    ewGreenId: number;
+    nsRedId: number;
+    nsYellowId: number;
+    nsGreenId: number;
+    ewState: number; // 0=RED, 1=YELLOW, 2=GREEN
+    nsState: number;
+  }[] = [];
+  private semaphoreGridLookup = new Int8Array(63);
+  private semaphoreElapsed = 0;
+  private scratchHopX = 0;
+  private scratchHopZ = 0;
+  private scratchHopAxis: 'x' | 'z' = 'x';
+  private scratchHopDir: 1 | -1 = 1;
+  private scratchHopLane = 0;
+  private vehicleFireSlots: {
+    coreEntityId: number;
+    smokeEntityId: number;
+    active: boolean;
+  }[] = [];
+  private cloudNodes: {
+    entityId: number;
+    x: number;
+    y: number;
+    z: number;
+    scaleX: number;
+    scaleY: number;
+    scaleZ: number;
+    sinH: number;
+    cosH: number;
+    speed: number;
+    radius: number;
+  }[] = [];
+  private cityLandmarks: MinimapLandmark[] = [];
+  private animatedRideNodes: {
+    entityId: number;
+    tag: 'ferris_wheel' | 'ferris_gondola' | 'carousel_deck' | 'drop_tower_car';
+    pivotX: number;
+    pivotY: number;
+    pivotZ: number;
+    phase: number;
+    sphereRadius: number;
+  }[] = [];
+  private stadiumMatchSpec: StadiumMatchData | null = null;
+  private stadiumSoccerBall = {
+    entityId: -1,
+    x: 350,
+    y: 0.28,
+    z: 68,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    rotX: 0,
+    rotZ: 0,
+    homeScore: 0,
+    awayScore: 0,
+    goalCooldown: 0,
+  };
+  private stadiumPlayers: {
+    id: string;
+    team: 'HOME' | 'AWAY';
+    isKeeper: boolean;
+    entityIds: number[];
+    homeX: number;
+    homeZ: number;
+    x: number;
+    z: number;
+    rotY: number;
+    walkTrackOffset: number;
+    fastWalkTrackOffset: number;
+    usingFastTrack: boolean;
+    kickCooldown: number;
+    ragdollSlotIdx: number;
+    ragdollActive: boolean;
+    ragdollTimer: number;
+    ragdollAge: number;
+    ragdollHitCooldown: number;
+    ragdollComX: number;
+    ragdollComY: number;
+    ragdollComZ: number;
+    ragdollVx: number;
+    ragdollVy: number;
+    ragdollVz: number;
+    ragdollPitch: number;
+    ragdollRoll: number;
+    ragdollAngVelX: number;
+    ragdollAngVelY: number;
+    ragdollAngVelZ: number;
+    ragdollJointOffset: number;
+    usingRagdollTrack: boolean;
+    scaleXZ: number;
+    scaleY: number;
+    punchTarget: import('./physics/JoltPhysics').NPCPunchTarget;
+  }[] = [];
+  private stadiumRagdollPoolOffsets: number[] = [];
+  private stadiumRagdollPoolOwner: number[] = [];
+  private tempRideMat = Mat4.create();
+  private tempBallMat = Mat4.create();
+  private minimapVehiclesBuf: MinimapSnapshot['vehicles'] = [];
+  private minimapSnapshotBuf: MinimapSnapshot = {
+    playerX: 0,
+    playerZ: 25,
+    playerRotY: Math.PI,
+    camTheta: 0,
+    isDriving: false,
+    policeAlertActive: false,
+    bigCrimeActive: false,
+    ballX: 350,
+    ballZ: 68,
+    landmarks: [],
+    vehicles: [],
+  };
+  private static readonly PATROL_AVENUES_Z = [-174, -104, -34, 34, 104, 174, 244];
+  private static readonly PATROL_STREETS_X = [-224, -160, -96, -32, 30, 96, 160, 224, 288];
+  private static readonly RIGHT_LANE_OFFSET = 2.7;
+  private static readonly PATROL_TURN_AXES: ('x' | 'z')[] = ['x', 'x', 'x'];
+  private static readonly PATROL_TURN_DIRS: (1 | -1)[] = [1, 1, 1];
+  private static readonly PATROL_TURN_LANES = new Float64Array(3);
+  private static readonly ROAD_BFS_QUEUE = new Int8Array(63);
+  private static readonly ROAD_BFS_PARENT = new Int8Array(63);
+  private static readonly ROAD_BFS_VISITED = new Uint8Array(63);
 
   // Moveable prop mesh/material caches (primitives + mid-level convex)
   private anarchyCrateMeshId = -1;
@@ -348,14 +580,15 @@ export class DestroyerEngine {
 
   constructor() {
     this.deviceManager = new DeviceManager();
-    // Allocate capacity: 50,000 entities on desktop, 10,000 on mobile
-    const entityCap = isMobileBrowser() ? 10000 : 50000;
-    this.entityManager = new FlatEntityManager(entityCap, 512, 2048);
+    // Allocate capacity: 50,000 entities on desktop, 18,000 on mobile; 8192 joints for per-human ragdolls
+    const entityCap = isMobileBrowser() ? 18000 : 50000;
+    this.entityManager = new FlatEntityManager(entityCap, 512, 8192);
     this.camera = new Camera();
     this.renderer = new IndirectRenderer(this.deviceManager, this.entityManager, this.camera);
     this.animController = new VertexAnimationController(this.entityManager);
     this.npcAnimController = new VertexAnimationController();
     this.citizenAnimController = new VertexAnimationController();
+    this.cubicAnimController = new VertexAnimationController();
     this.physics = new JoltPhysics();
     this.playerController = new PlayerController(this);
 
@@ -615,11 +848,19 @@ export class DestroyerEngine {
         }
 
         // Update non-driven parked/coasting cars (knockback, spin, tilt wobble & chain collisions) - zero alloc
-        const anyParkedMoved = this.physics.updateNonDrivenVehicles(deltaSec, this.playerController.activeVehicleIndex);
+        const custodyVehIdx =
+          this.custodyCarIdx >= 0 && this.custodyCarIdx < this.policeCarAgents.length && this.isCustodyLocked()
+            ? this.policeCarAgents[this.custodyCarIdx].vehicleIndex
+            : -1;
+        const anyParkedMoved = this.physics.updateNonDrivenVehicles(
+          deltaSec,
+          this.playerController.activeVehicleIndex,
+          custodyVehIdx
+        );
         if (anyParkedMoved) {
           const activeVehIdx = this.playerController.activeVehicleIndex;
           for (let vIdx = 0; vIdx < this.vehicles.length; vIdx++) {
-            if (vIdx === activeVehIdx) continue;
+            if (vIdx === activeVehIdx || vIdx === custodyVehIdx) continue;
             const car = this.vehicles[vIdx];
             const cx = Math.cos(car.tiltX * 0.5), sx = Math.sin(car.tiltX * 0.5);
             const cy = Math.cos(car.rotationY * 0.5), sy = Math.sin(car.rotationY * 0.5);
@@ -748,8 +989,11 @@ export class DestroyerEngine {
         }
       }
 
-      // Scaled & Colored Remy Citizens + Mobile Phones + Police Officers + 15 Police Cars + 18 CCTV Cameras (zero alloc)
+      // Scaled & Colored Remy Citizens + Mobile Phones + Police Officers + Police Cars + CCTV Cameras (zero alloc)
       this.updateCitizensPoliceAndCCTV(deltaSec, currentTime * 0.001);
+
+      // Animated Luna Park Rides + Live 22-Player Stadium Match & Soccer Ball Physics (zero alloc)
+      this.updateLunaRidesAndStadiumMatch(deltaSec, currentTime * 0.001);
 
       // Update Smart Floor/Interior Culling before uploading entity flags to GPU
       this.updateSmartCulling();
@@ -810,6 +1054,9 @@ export class DestroyerEngine {
       this.stats.policeNearestDistMeters = this.policeNearestDistMeters;
       this.stats.policeEtaSeconds = this.policeEtaSeconds;
       this.stats.policeCallerInfo = this.policeCallerInfo;
+      this.stats.policeSpotted = this.policeSpotted;
+      this.stats.policeHideSecondsLeft = Math.max(0, Math.ceil(this.policeAlertTimer));
+      this.stats.policeHideTotalSeconds = this.policeHideTotalSeconds;
       this.stats.cityCitizenCount = this.citizenAgents.length;
       this.stats.cctvCameraCount = this.cctvNodes.length;
       this.stats.bigCrimeActive = this.bigCrimeActive;
@@ -831,6 +1078,13 @@ export class DestroyerEngine {
       this.stats.socialWorkCollected = this.socialWorkCollected;
       this.stats.socialWorkRequired = this.socialWorkRequired;
       this.stats.garbageNearby = this.garbageNearby;
+      this.stats.trafficGridOverlay = this.renderer.trafficGridOverlay;
+      this.stats.currentDistrict = this.computeDistrictName(
+        this.playerController.position[0],
+        this.playerController.position[2]
+      );
+      this.stats.stadiumScoreHome = this.stadiumSoccerBall.homeScore;
+      this.stats.stadiumScoreAway = this.stadiumSoccerBall.awayScore;
     } catch (err) {
       console.warn('Loop frame error:', err);
     }
@@ -925,6 +1179,12 @@ export class DestroyerEngine {
   public setDayNightSpeed(speed: number): void {
     this.renderer.dayNightSpeed = Math.max(0.1, Math.min(60, speed));
     this.stats.dayNightSpeed = this.renderer.dayNightSpeed;
+  }
+
+  public toggleTrafficGridOverlay(): boolean {
+    this.renderer.trafficGridOverlay = !this.renderer.trafficGridOverlay;
+    this.stats.trafficGridOverlay = this.renderer.trafficGridOverlay;
+    return this.renderer.trafficGridOverlay;
   }
 
   /**
@@ -1094,6 +1354,18 @@ export class DestroyerEngine {
     isCustomRig: boolean;
     sourceLabel: string;
   }> {
+    if (this.preferCubicPlayer) {
+      const cubic = ProceduralModels.createCubicCustomCharacter();
+      return {
+        primitives: cubic.primitives,
+        joints: cubic.joints,
+        clips: cubic.allClips,
+        textures: [],
+        isCustomRig: false,
+        sourceLabel: 'Cubic Hero (Custom)',
+      };
+    }
+
     // 1. Check in-memory uploaded GLB first
     let glbBuffer: ArrayBuffer | null = this.customPlayerGLB?.buffer ?? null;
     let glbName = this.customPlayerGLB?.name ?? '';
@@ -1315,20 +1587,38 @@ export class DestroyerEngine {
     };
   }
 
-  public triggerNpcPunchReaction(npcId: string): void {
+  public triggerNpcPunchReaction(npcId: string, dirX?: number, dirZ?: number): void {
     if (npcId === 'office_worker_woman') {
       this.npcHitTimer = Math.max(0.45, this.npcHitDuration);
       this.onCrimeReported(this.npcBasePos[0], this.npcBasePos[1], this.npcBasePos[2], 'Desk Worker (911 Phone)');
       return;
     }
 
+    const pPos = this.playerController.position;
     for (let i = 0; i < this.citizenAgents.length; i++) {
       const c = this.citizenAgents[i];
       if (c.id === npcId) {
-        c.stumbleTimer = 0.85;
-        c.phoneCallTimer = 10.0;
-        this.onCrimeReported(c.x, 0, c.z, `${c.name} (Mobile 911)`);
-        this.alertBystanderPhones(c.x, c.z, c.id);
+        let fx = dirX ?? c.x - pPos[0];
+        let fz = dirZ ?? c.z - pPos[2];
+        const fLen = Math.hypot(fx, fz) || 1;
+        fx /= fLen;
+        fz /= fLen;
+        if (c.trait === 'FIGHTER') {
+          c.aggroTimer = Math.max(c.aggroTimer, 16.0);
+        } else {
+          c.fleeTimer = Math.max(c.fleeTimer, 10.0);
+          c.phoneCallTimer = 0;
+        }
+        this.launchCitizenRagdoll(
+          i,
+          fx * 8.2,
+          4.4,
+          fz * 8.2,
+          (i % 2 === 0 ? 1 : -1) * 3.8,
+          c.trait === 'FIGHTER' ? 2.4 : 4.2,
+          `${c.name} (${c.trait === 'FIGHTER' ? 'Brawl 911' : c.trait === 'FLEE' ? 'Panic 911' : 'Mobile 911'})`,
+          false
+        );
         return;
       }
     }
@@ -1341,28 +1631,343 @@ export class DestroyerEngine {
         return;
       }
     }
+
+    for (let i = 0; i < this.stadiumPlayers.length; i++) {
+      const sp = this.stadiumPlayers[i];
+      if (sp.id === npcId) {
+        let fx = dirX ?? sp.x - pPos[0];
+        let fz = dirZ ?? sp.z - pPos[2];
+        const fLen = Math.hypot(fx, fz) || 1;
+        fx /= fLen;
+        fz /= fLen;
+        this.launchStadiumPlayerRagdoll(i, fx * 9.0, 4.2, fz * 9.0, (i % 2 === 0 ? 1 : -1) * 4.0, 1.25);
+        return;
+      }
+    }
   }
 
-  public onPlayerPunchWitnessCheck(pos: [number, number, number], alreadyHitNpc: boolean): void {
-    // Check if any citizen nearby saw the assault & dials 911 with their phone
-    let witnessTriggered = alreadyHitNpc;
-    for (let i = 0; i < this.citizenAgents.length; i++) {
-      const c = this.citizenAgents[i];
-      const d = Math.hypot(c.x - pos[0], c.z - pos[2]);
-      if (d <= 22.0) {
-        c.phoneCallTimer = Math.max(c.phoneCallTimer, 8.0);
-        if (!witnessTriggered) {
-          witnessTriggered = true;
-          this.onCrimeReported(pos[0], pos[1], pos[2], `${c.name} (Witness Mobile)`);
+  private launchCitizenRagdoll(
+    idx: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    spinBias: number,
+    duration: number,
+    reportReason?: string,
+    fromVehicle = false
+  ): void {
+    const c = this.citizenAgents[idx];
+    if (!c) return;
+    if (!c.ragdollActive) {
+      c.ragdollComX = c.x;
+      c.ragdollComY = 0.88 * c.scaleY;
+      c.ragdollComZ = c.z;
+      c.ragdollPitch = 0;
+      c.ragdollRoll = 0;
+      c.ragdollAge = 0;
+    }
+    c.ragdollActive = true;
+    c.ragdollTimer = Math.max(c.ragdollTimer, duration);
+    c.ragdollHitCooldown = 0.28;
+    c.stumbleTimer = 0;
+    c.animPauseTimer = 0;
+    c.pushVelX = 0;
+    c.pushVelZ = 0;
+    c.ragdollVx = Math.max(-30, Math.min(30, vx));
+    c.ragdollVy = Math.max(-4, Math.min(13.5, vy));
+    c.ragdollVz = Math.max(-30, Math.min(30, vz));
+
+    const speedH = Math.hypot(vx, vz);
+    const hitDirYaw = speedH > 0.25 ? Math.atan2(vx, vz) : c.rotY;
+    c.rotY = hitDirYaw;
+    c.ragdollAngVelX = -(4.8 + speedH * 0.42);
+    c.ragdollAngVelY = (idx % 2 === 0 ? 1 : -1) * (2.6 + Math.min(5.0, speedH * 0.28));
+    c.ragdollAngVelZ = spinBias;
+
+    if (c.ragdollJointOffset >= 0 && !c.usingRagdollTrack) {
+      c.usingRagdollTrack = true;
+      for (let p = 0; p < c.entityIds.length; p++) {
+        this.entityManager.setEntityAnimOffset(c.entityIds[p], c.ragdollJointOffset);
+      }
+    }
+    if (c.phoneEntityId >= 0) {
+      this.entityManager.setEntityVisible(c.phoneEntityId, false);
+    }
+    if (c.propEntityId >= 0) {
+      this.entityManager.setEntityVisible(c.propEntityId, false);
+    }
+
+    if (fromVehicle) {
+      c.aggroTimer = 0;
+      c.phoneCallTimer = 0;
+      c.fleeTimer = Math.max(c.fleeTimer, 11.0);
+    }
+
+    if (reportReason) {
+      if (fromVehicle) {
+        c.fleeTimer = Math.max(c.fleeTimer, 11.5);
+      } else if (c.trait === 'FIGHTER') {
+        c.aggroTimer = Math.max(c.aggroTimer, 14.0);
+      } else {
+        c.fleeTimer = Math.max(c.fleeTimer, 10.0);
+        c.phoneCallTimer = 0;
+      }
+      this.onCrimeReported(c.ragdollComX, 0, c.ragdollComZ, reportReason);
+      this.alertBystanderPhones(c.ragdollComX, c.ragdollComZ, c.id, fromVehicle, fromVehicle ? 38.0 : 26.0);
+    } else if (fromVehicle) {
+      this.alertBystanderPhones(c.ragdollComX, c.ragdollComZ, c.id, true, 34.0);
+    }
+  }
+
+  private launchOfficerRagdoll(
+    idx: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    spinBias: number,
+    duration: number
+  ): void {
+    const off = this.policeOfficers[idx];
+    if (!off || !off.activeInScene) return;
+    if (!off.ragdollActive) {
+      off.ragdollComX = off.x;
+      off.ragdollComY = Math.max(0, off.y) + 0.88 * off.scaleY;
+      off.ragdollComZ = off.z;
+      off.ragdollPitch = 0;
+      off.ragdollRoll = 0;
+      off.ragdollAge = 0;
+    }
+    off.ragdollActive = true;
+    off.ragdollTimer = Math.max(off.ragdollTimer, duration);
+    off.ragdollHitCooldown = 0.30;
+    off.stumbleTimer = 0;
+    off.firstPunchLanded = false;
+    off.cuffWindupTimer = 0;
+    off.ragdollVx = Math.max(-30, Math.min(30, vx));
+    off.ragdollVy = Math.max(-4, Math.min(13.5, vy));
+    off.ragdollVz = Math.max(-30, Math.min(30, vz));
+
+    const speedH = Math.hypot(vx, vz);
+    if (speedH > 0.25) off.rotY = Math.atan2(vx, vz);
+    off.ragdollAngVelX = -(4.8 + speedH * 0.42);
+    off.ragdollAngVelY = (idx % 2 === 0 ? 1 : -1) * (2.6 + Math.min(5.0, speedH * 0.28));
+    off.ragdollAngVelZ = spinBias;
+
+    if (off.ragdollJointOffset >= 0 && !off.usingRagdollTrack) {
+      off.usingRagdollTrack = true;
+      for (let p = 0; p < off.entityIds.length; p++) {
+        this.entityManager.setEntityAnimOffset(off.entityIds[p], off.ragdollJointOffset);
+      }
+    }
+  }
+
+  private stepAndRenderRagdoll(
+    dt: number,
+    rag: {
+      entityIds: number[];
+      rigType?: 'remy' | 'cubic';
+      rotY: number;
+      scaleXZ: number;
+      scaleY: number;
+      ragdollJointOffset: number;
+      ragdollTimer: number;
+      ragdollAge: number;
+      ragdollComX: number;
+      ragdollComY: number;
+      ragdollComZ: number;
+      ragdollVx: number;
+      ragdollVy: number;
+      ragdollVz: number;
+      ragdollPitch: number;
+      ragdollRoll: number;
+      ragdollAngVelX: number;
+      ragdollAngVelY: number;
+      ragdollAngVelZ: number;
+    },
+    phaseOffset: number
+  ): void {
+    rag.ragdollAge += dt;
+    rag.ragdollTimer = Math.max(0, rag.ragdollTimer - dt);
+    rag.ragdollVy -= 23.0 * dt;
+
+    // Orient-aware ground clearance so COM sits cleanly at ~0.20m when horizontal and ~0.88m when upright
+    const cosP = Math.cos(rag.ragdollPitch);
+    const cosR = Math.cos(rag.ragdollRoll);
+    const clearanceY = 0.20 * rag.scaleXZ + 0.68 * rag.scaleY * Math.abs(cosP * cosR);
+
+    const prevComX = rag.ragdollComX;
+    const prevComY = rag.ragdollComY;
+    const prevComZ = rag.ragdollComZ;
+    const dispX = rag.ragdollVx * dt;
+    const dispY = rag.ragdollVy * dt;
+    const dispZ = rag.ragdollVz * dt;
+
+    this.scratchAgentPos[0] = prevComX;
+    this.scratchAgentPos[1] = Math.max(0, prevComY - clearanceY);
+    this.scratchAgentPos[2] = prevComZ;
+    this.scratchAgentDisp[0] = dispX;
+    this.scratchAgentDisp[1] = dispY;
+    this.scratchAgentDisp[2] = dispZ;
+
+    const res = this.physics.updateCharacterPhysics(this.scratchAgentPos, this.scratchAgentDisp, 0.36, 0.55);
+    rag.ragdollComX = Math.max(-260, Math.min(420, res.newPos[0]));
+    rag.ragdollComZ = Math.max(-268, Math.min(275, res.newPos[2]));
+    const minComY = res.newPos[1] + clearanceY;
+
+    // Detect building/car side wall slam -> elastic bounce & tumble kick
+    const blockErrX = Math.abs(rag.ragdollComX - (prevComX + dispX));
+    const blockErrZ = Math.abs(rag.ragdollComZ - (prevComZ + dispZ));
+    if (blockErrX > 0.025 && Math.abs(rag.ragdollVx) > 1.2) {
+      rag.ragdollVx = -rag.ragdollVx * 0.42;
+      rag.ragdollAngVelY *= -0.7;
+    }
+    if (blockErrZ > 0.025 && Math.abs(rag.ragdollVz) > 1.2) {
+      rag.ragdollVz = -rag.ragdollVz * 0.42;
+      rag.ragdollAngVelX *= -0.65;
+    }
+
+    const nextComY = prevComY + dispY;
+    const airborne = nextComY > minComY + 0.06;
+    if (!airborne && rag.ragdollVy <= 0) {
+      rag.ragdollComY = minComY;
+      if (Math.abs(rag.ragdollVy) > 3.2) {
+        // Elastic pavement bounce
+        rag.ragdollVy = -rag.ragdollVy * 0.30;
+        rag.ragdollVx *= 0.72;
+        rag.ragdollVz *= 0.72;
+        rag.ragdollAngVelX *= 0.55;
+        rag.ragdollAngVelY *= 0.45;
+        rag.ragdollAngVelZ *= 0.55;
+      } else {
+        // Sliding & settling limp onto nearest flat posture (+/- PI/2)
+        rag.ragdollVy = 0;
+        const slideDamp = Math.max(0, 1.0 - dt * 6.8);
+        rag.ragdollVx *= slideDamp;
+        rag.ragdollVz *= slideDamp;
+        if (Math.hypot(rag.ragdollVx, rag.ragdollVz) < 0.12) {
+          rag.ragdollVx = 0;
+          rag.ragdollVz = 0;
+        }
+        const angDamp = Math.max(0, 1.0 - dt * 8.5);
+        rag.ragdollAngVelX *= angDamp;
+        rag.ragdollAngVelY *= angDamp;
+        rag.ragdollAngVelZ *= angDamp;
+
+        const targetPitch = rag.ragdollPitch >= 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+        rag.ragdollPitch += (targetPitch - rag.ragdollPitch) * Math.min(1.0, dt * 8.0);
+        rag.ragdollRoll *= Math.max(0, 1.0 - dt * 8.0);
+      }
+    } else {
+      rag.ragdollComY = Math.max(minComY, nextComY);
+    }
+
+    // Integrate tumble angles
+    rag.ragdollPitch += rag.ragdollAngVelX * dt;
+    rag.rotY += rag.ragdollAngVelY * dt;
+    rag.ragdollRoll += rag.ragdollAngVelZ * dt;
+    // Wrap pitch cleanly within [-PI, PI]
+    while (rag.ragdollPitch > Math.PI) rag.ragdollPitch -= Math.PI * 2;
+    while (rag.ragdollPitch < -Math.PI) rag.ragdollPitch += Math.PI * 2;
+
+    // Evaluate articulated airborne flail vs sprawled ground limbs on per-human joint slice (zero alloc)
+    if (rag.ragdollJointOffset >= 0) {
+      if (rag.rigType === 'cubic' && this.cubicHasSkinning && this.cubicAnimController.joints.length > 0) {
+        const clipName =
+          airborne || Math.hypot(rag.ragdollVx, rag.ragdollVz) > 3.8
+            ? 'Mixamo_Ragdoll_Airborne'
+            : 'Mixamo_Ragdoll_Ground';
+        this.cubicAnimController.evaluateClipAtTime(
+          clipName,
+          rag.ragdollAge + phaseOffset,
+          this.entityManager.jointMatrices,
+          rag.ragdollJointOffset,
+          true
+        );
+      } else if (this.citizenHasSkinning && this.citizenAnimController.joints.length > 0) {
+        const clipName =
+          (airborne || Math.hypot(rag.ragdollVx, rag.ragdollVz) > 3.8) && this.citizenRagdollAirClipName
+            ? this.citizenRagdollAirClipName
+            : this.citizenRagdollGroundClipName || this.citizenRagdollAirClipName;
+        if (clipName) {
+          this.citizenAnimController.evaluateClipAtTime(
+            clipName,
+            rag.ragdollAge + phaseOffset,
+            this.entityManager.jointMatrices,
+            rag.ragdollJointOffset,
+            true
+          );
         }
       }
     }
 
-    // Check if any City 0 CCTV surveillance camera covers the punch location
+    // Compute world quaternion Q = qY(rotY) * qX(pitch) * qZ(roll) and pivot around Center of Mass!
+    const cy = Math.cos(rag.rotY * 0.5), sy = Math.sin(rag.rotY * 0.5);
+    const cx = Math.cos(rag.ragdollPitch * 0.5), sx = Math.sin(rag.ragdollPitch * 0.5);
+    const cz = Math.cos(rag.ragdollRoll * 0.5), sz = Math.sin(rag.ragdollRoll * 0.5);
+    const qw = cy * cx * cz + sy * sx * sz;
+    const qx = cy * sx * cz + sy * cx * sz;
+    const qy = sy * cx * cz - cy * sx * sz;
+    const qz = cy * cx * sz - sy * sx * cz;
+
+    const localComY = 0.88 * rag.scaleY;
+    const offX = (-2 * qw * qz + 2 * qy * qx) * localComY;
+    const offY = (1 - 2 * qz * qz - 2 * qx * qx) * localComY;
+    const offZ = (2 * qw * qx + 2 * qy * qz) * localComY;
+
+    const originX = rag.ragdollComX - offX;
+    const originY = rag.ragdollComY - offY;
+    const originZ = rag.ragdollComZ - offZ;
+
+    Mat4.fromTRSValues(
+      originX, originY, originZ,
+      qx, qy, qz, qw,
+      rag.scaleXZ, rag.scaleY, rag.scaleXZ,
+      this.tempCitizenMat
+    );
+    for (let p = 0; p < rag.entityIds.length; p++) {
+      this.entityManager.updateEntityMatrixXYZ(
+        rag.entityIds[p],
+        this.tempCitizenMat,
+        rag.ragdollComX,
+        rag.ragdollComY,
+        rag.ragdollComZ,
+        2.1
+      );
+    }
+  }
+
+  public onPlayerPunchWitnessCheck(pos: [number, number, number], alreadyHitNpc: boolean): void {
+    // Nearby street citizens within radius witness the violence and run away (or close fighters square up)
+    let witnessTriggered = alreadyHitNpc;
+    for (let i = 0; i < this.citizenAgents.length; i++) {
+      const c = this.citizenAgents[i];
+      const cx = c.ragdollActive ? c.ragdollComX : c.x;
+      const cz = c.ragdollActive ? c.ragdollComZ : c.z;
+      const d = Math.hypot(cx - pos[0], cz - pos[2]);
+      if (d <= 26.0 && this.physics.hasLineOfSight(cx, 1.48, cz, pos[0], pos[1] + 1.4, pos[2])) {
+        if (c.trait === 'FIGHTER' && d <= 9.5 && !this.hasWeapon) {
+          c.aggroTimer = Math.max(c.aggroTimer, 13.0);
+        } else {
+          c.aggroTimer = 0;
+          c.phoneCallTimer = 0;
+          c.fleeTimer = Math.max(c.fleeTimer, 8.5);
+        }
+        if (!witnessTriggered && c.trait === 'CALLER') {
+          witnessTriggered = true;
+          this.onCrimeReported(pos[0], pos[1], pos[2], `${c.name} (Witness 911)`);
+        }
+      }
+    }
+
+    // Check if any City 0 CCTV surveillance camera has unobstructed line-of-sight covering the punch location
     for (let i = 0; i < this.cctvNodes.length; i++) {
       const cam = this.cctvNodes[i];
       const d = Math.hypot(cam.x - pos[0], cam.z - pos[2]);
-      if (d <= 18.0 && cam.alertCooldown <= 0) {
+      if (
+        d <= DestroyerEngine.CCTV_SIGHT_RADIUS &&
+        cam.alertCooldown <= 0 &&
+        this.physics.hasLineOfSight(cam.x, cam.y - 0.15, cam.z, pos[0], pos[1] + 1.4, pos[2])
+      ) {
         cam.alertCooldown = 8.0;
         this.onCrimeReported(pos[0], pos[1], pos[2], `${cam.name} (City CCTV)`);
         break;
@@ -1370,13 +1975,27 @@ export class DestroyerEngine {
     }
   }
 
-  private alertBystanderPhones(cx: number, cz: number, excludeId: string): void {
+  private alertBystanderPhones(
+    cx: number,
+    cz: number,
+    excludeId: string,
+    severeThreat = false,
+    radius = 26.0
+  ): void {
     for (let i = 0; i < this.citizenAgents.length; i++) {
       const c = this.citizenAgents[i];
       if (c.id === excludeId) continue;
-      const d = Math.hypot(c.x - cx, c.z - cz);
-      if (d <= 24.0) {
-        c.phoneCallTimer = Math.max(c.phoneCallTimer, 8.5);
+      const px = c.ragdollActive ? c.ragdollComX : c.x;
+      const pz = c.ragdollActive ? c.ragdollComZ : c.z;
+      const d = Math.hypot(px - cx, pz - cz);
+      if (d <= radius) {
+        if (!severeThreat && c.trait === 'FIGHTER' && d <= 9.5 && !this.hasWeapon) {
+          c.aggroTimer = Math.max(c.aggroTimer, 12.0);
+        } else {
+          c.aggroTimer = 0;
+          c.phoneCallTimer = 0;
+          c.fleeTimer = Math.max(c.fleeTimer, severeThreat ? 9.5 : 8.5);
+        }
       }
     }
   }
@@ -1611,11 +2230,71 @@ export class DestroyerEngine {
     return true;
   }
 
-  public onWeaponFired(pos: [number, number, number], hitNpcId: string | null, hitPoliceCar: boolean): void {
+  public onWeaponFired(
+    pos: [number, number, number],
+    hitNpcId: string | null,
+    hitPoliceCar: boolean,
+    dirX?: number,
+    dirZ?: number
+  ): void {
     this.playGunshotSound();
     if (hitNpcId) {
-      this.triggerNpcPunchReaction(hitNpcId);
+      let launched = false;
+      for (let i = 0; i < this.citizenAgents.length; i++) {
+        const c = this.citizenAgents[i];
+        if (c.id === hitNpcId) {
+          let fx = dirX ?? c.x - pos[0];
+          let fz = dirZ ?? c.z - pos[2];
+          const fLen = Math.hypot(fx, fz) || 1;
+          fx /= fLen;
+          fz /= fLen;
+          if (c.trait === 'FIGHTER') {
+            c.aggroTimer = Math.max(c.aggroTimer, 16.0);
+          } else if (c.trait === 'FLEE') {
+            c.fleeTimer = Math.max(c.fleeTimer, 10.0);
+          } else {
+            c.phoneCallTimer = Math.max(c.phoneCallTimer, 10.0);
+          }
+          this.launchCitizenRagdoll(i, fx * 11.5, 4.8, fz * 11.5, (i % 2 === 0 ? 1 : -1) * 4.5, 7.5);
+          launched = true;
+          break;
+        }
+      }
+      if (!launched) {
+        for (let i = 0; i < this.policeOfficers.length; i++) {
+          const off = this.policeOfficers[i];
+          if (off.id === hitNpcId) {
+            let fx = dirX ?? off.x - pos[0];
+            let fz = dirZ ?? off.z - pos[2];
+            const fLen = Math.hypot(fx, fz) || 1;
+            fx /= fLen;
+            fz /= fLen;
+            this.launchOfficerRagdoll(i, fx * 10.5, 4.4, fz * 10.5, (i % 2 === 0 ? 1 : -1) * 4.0, 5.0);
+            launched = true;
+            break;
+          }
+        }
+      }
+      if (!launched) {
+        for (let i = 0; i < this.stadiumPlayers.length; i++) {
+          const sp = this.stadiumPlayers[i];
+          if (sp.id === hitNpcId) {
+            let fx = dirX ?? sp.x - pos[0];
+            let fz = dirZ ?? sp.z - pos[2];
+            const fLen = Math.hypot(fx, fz) || 1;
+            fx /= fLen;
+            fz /= fLen;
+            this.launchStadiumPlayerRagdoll(i, fx * 11.5, 4.4, fz * 11.5, (i % 2 === 0 ? 1 : -1) * 4.5, 1.35);
+            launched = true;
+            break;
+          }
+        }
+      }
+      if (!launched) {
+        this.triggerNpcPunchReaction(hitNpcId, dirX, dirZ);
+      }
     }
+    this.alertBystanderPhones(pos[0], pos[2], hitNpcId ?? '', true, 40.0);
     this.onBigCrimeCommitted(pos[0], pos[1], pos[2], hitPoliceCar ? 'Gunfire at Police Cruiser' : 'Downtown Gunshots');
   }
 
@@ -1678,7 +2357,10 @@ export class DestroyerEngine {
       const off = this.policeOfficers[i];
       if (!off.isCruiserUnit || off.activeInScene) continue;
 
-      const sideSign = deployed === 0 ? -1.45 : 1.45;
+      const pPos = this.playerController.position;
+      const sideDot = (pPos[0] - car.position[0]) * cosR - (pPos[2] - car.position[2]) * sinR;
+      const primarySide = sideDot >= 0 ? 1.45 : -1.45;
+      const sideSign = deployed === 0 ? primarySide : -primarySide;
       const rawX = car.position[0] + cosR * sideSign + sinR * 0.25;
       const rawZ = car.position[2] - sinR * sideSign + cosR * 0.25;
       this.scratchAgentPos[0] = rawX;
@@ -1698,11 +2380,17 @@ export class DestroyerEngine {
       off.punchAnimTimer = 0;
       off.stumbleTimer = 0;
       off.kickCooldown = 0;
+      off.ragdollActive = false;
+      off.ragdollTimer = 0;
+      off.ragdollPitch = 0;
+      off.ragdollRoll = 0;
+      off.usingRagdollTrack = false;
       off.activeInScene = true;
       off.assignedCarIdx = carIdx;
 
       for (let p = 0; p < off.entityIds.length; p++) {
         this.entityManager.setEntityVisible(off.entityIds[p], true);
+        this.entityManager.setEntityAnimOffset(off.entityIds[p], off.trackOffset);
       }
       const halfY = off.rotY * 0.5;
       Mat4.fromTRSValues(
@@ -1777,6 +2465,7 @@ export class DestroyerEngine {
     this.custodyDriveWaypointCount = count;
     this.custodyDriveWaypointIdx = 0;
     this.custodyDriveStuckTimer = 0;
+    this.custodyDriveTotalTimer = 0;
   }
 
   public startVisualArrestSequence(reason: string, officerIdx: number): void {
@@ -1795,6 +2484,8 @@ export class DestroyerEngine {
     this.jailLocationName = 'City 0 Police Station Prison';
     this.policeAlertActive = false;
     this.policeAlertTimer = 0;
+    this.policeHideTotalSeconds = 0;
+    this.policeSpotted = false;
     this.bigCrimeActive = false;
     this.policeWantedLevel = 0;
     this.policeDispatchCount = 0;
@@ -1843,6 +2534,19 @@ export class DestroyerEngine {
       pa.deployedThisAlert = false;
       pa.blockedTimer = 0;
       pa.evadeTimer = 0;
+      pa.patrolTurnCooldown = 0;
+      pa.loopWindowTimer = 0;
+      pa.loopCumYaw = 0;
+      pa.loopEscapeTimer = 0;
+      pa.forceDirectTarget = false;
+      pa.loopSampleX = pa.vehicle.position[0];
+      pa.loopSampleZ = pa.vehicle.position[2];
+      pa.lastTrackYaw = pa.vehicle.rotationY;
+      pa.vehicle.velX = 0;
+      pa.vehicle.velZ = 0;
+      pa.vehicle.angularVelY = 0;
+      pa.vehicle.tiltX = 0;
+      pa.vehicle.tiltZ = 0;
       if (i !== chosenCarIdx && !pa.alwaysPatrol && pa.vehicle.health > 0) {
         pa.vehicle.position[0] = pa.homeX;
         pa.vehicle.position[1] = pa.homeY;
@@ -1863,6 +2567,14 @@ export class DestroyerEngine {
       off.firstPunchLanded = false;
       off.cuffWindupTimer = 0;
       off.punchAnimTimer = 0;
+      off.ragdollActive = false;
+      off.ragdollTimer = 0;
+      off.ragdollPitch = 0;
+      off.ragdollRoll = 0;
+      off.usingRagdollTrack = false;
+      for (let p = 0; p < off.entityIds.length; p++) {
+        this.entityManager.setEntityAnimOffset(off.entityIds[p], off.trackOffset);
+      }
       if (i !== officerIdx && off.isCruiserUnit) {
         off.activeInScene = false;
         off.x = 0;
@@ -1883,6 +2595,9 @@ export class DestroyerEngine {
       const pa = this.policeCarAgents[chosenCarIdx];
       const car = pa.vehicle;
       car.speed = 0;
+      car.velX = 0;
+      car.velZ = 0;
+      car.angularVelY = 0;
       const sinR = Math.sin(car.rotationY);
       const cosR = Math.cos(car.rotationY);
       this.custodyCarDoorX = car.position[0] - cosR * 1.55 - sinR * 0.55;
@@ -1940,6 +2655,44 @@ export class DestroyerEngine {
         off.z = off.homeZ;
       }
     }
+    // Return transport cruiser cleanly to its original patrol lane / station slot so it never cuts across city blocks or circles!
+    if (this.custodyCarIdx >= 0 && this.custodyCarIdx < this.policeCarAgents.length) {
+      const pa = this.policeCarAgents[this.custodyCarIdx];
+      const car = pa.vehicle;
+      car.position[0] = pa.homeX;
+      car.position[1] = pa.homeY;
+      car.position[2] = pa.homeZ;
+      car.rotationY = pa.homeRotY;
+      car.speed = 0;
+      car.velX = 0;
+      car.velZ = 0;
+      car.angularVelY = 0;
+      car.tiltX = 0;
+      car.tiltZ = 0;
+      pa.evadeTimer = 0;
+      pa.blockedTimer = 0;
+      pa.patrolTurnCooldown = 0;
+      pa.loopWindowTimer = 0;
+      pa.loopCumYaw = 0;
+      pa.loopEscapeTimer = 0;
+      pa.forceDirectTarget = false;
+      pa.loopSampleX = pa.homeX;
+      pa.loopSampleZ = pa.homeZ;
+      pa.lastTrackYaw = pa.homeRotY;
+      pa.lastIntersectionKey = -1;
+      pa.dispatched = false;
+      pa.deployedThisAlert = false;
+      pa.patrolDir = pa.patrolAxis === 'x'
+        ? (Math.sin(pa.homeRotY) >= 0 ? 1 : -1)
+        : (Math.cos(pa.homeRotY) >= 0 ? 1 : -1);
+      this.physics.updateVehicleCollider(car.colliderId, pa.homeX, pa.homeY, pa.homeZ, pa.homeRotY);
+      const hy = pa.homeRotY * 0.5;
+      Mat4.fromTRSValues(pa.homeX, pa.homeY, pa.homeZ, 0, Math.sin(hy), 0, Math.cos(hy), 1, 1, 1, this.tempPropMat);
+      for (let eIdx = 0; eIdx < car.entityIds.length; eIdx++) {
+        this.entityManager.updateEntityMatrixXYZ(car.entityIds[eIdx], this.tempPropMat, pa.homeX, pa.homeY, pa.homeZ, 3.2);
+      }
+    }
+
     this.custodyOfficerIdx = -1;
     this.custodyCarIdx = -1;
   }
@@ -2158,6 +2911,14 @@ export class DestroyerEngine {
       }
 
       const car = pa.vehicle;
+      // Clear any residual crash knockback/spin so custody transport tracks street waypoints cleanly
+      car.velX = 0;
+      car.velZ = 0;
+      car.angularVelY = 0;
+      car.tiltX = 0;
+      car.tiltZ = 0;
+      this.custodyDriveTotalTimer += dt;
+
       const wpX = this.custodyDriveWaypointsX[this.custodyDriveWaypointIdx];
       const wpZ = this.custodyDriveWaypointsZ[this.custodyDriveWaypointIdx];
       const dx = wpX - car.position[0];
@@ -2175,9 +2936,38 @@ export class DestroyerEngine {
       this.custodyDistLeft = totalRem;
       this.playPoliceSirenBeep();
 
-      if (wpDist <= 1.65) {
+      const isFinalWp = this.custodyDriveWaypointIdx >= this.custodyDriveWaypointCount - 1;
+      const snapRadius = isFinalWp ? 1.45 : 3.1;
+      let passedIntermediate = false;
+      if (!isFinalWp && wpDist < 5.5) {
+        const nextWpX = this.custodyDriveWaypointsX[this.custodyDriveWaypointIdx + 1];
+        const nextWpZ = this.custodyDriveWaypointsZ[this.custodyDriveWaypointIdx + 1];
+        const segX = nextWpX - wpX;
+        const segZ = nextWpZ - wpZ;
+        if ((car.position[0] - wpX) * segX + (car.position[2] - wpZ) * segZ > 0) {
+          passedIntermediate = true;
+        }
+      }
+
+      if (wpDist <= snapRadius || passedIntermediate) {
         this.custodyDriveWaypointIdx++;
         this.custodyDriveStuckTimer = 0;
+        return;
+      }
+
+      // Safety arrival cap in case a severe street obstacle pileup prevents waypoint arrival
+      if (this.custodyDriveTotalTimer > 28.0) {
+        car.position[0] = -11.0;
+        car.position[1] = 0.06;
+        car.position[2] = 94.5;
+        car.rotationY = Math.PI;
+        this.custodyDriveWaypointIdx = this.custodyDriveWaypointCount;
+        this.physics.updateVehicleCollider(car.colliderId, car.position[0], car.position[1], car.position[2], car.rotationY);
+        const cyFail = Math.cos(car.rotationY * 0.5), syFail = Math.sin(car.rotationY * 0.5);
+        Mat4.fromTRSValues(car.position[0], car.position[1], car.position[2], 0, syFail, 0, cyFail, 1, 1, 1, this.tempPropMat);
+        for (let eIdx = 0; eIdx < car.entityIds.length; eIdx++) {
+          this.entityManager.updateEntityMatrixXYZ(car.entityIds[eIdx], this.tempPropMat, car.position[0], car.position[1], car.position[2], 3.2);
+        }
         return;
       }
 
@@ -2185,10 +2975,19 @@ export class DestroyerEngine {
       let yawDiff = desiredYaw - car.rotationY;
       while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
       while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-      const maxTurn = 3.4 * dt;
-      car.rotationY += Math.max(-maxTurn, Math.min(maxTurn, yawDiff));
 
-      const driveSpeed = totalRem < 10.0 ? 8.5 : 16.5;
+      const absYaw = Math.abs(yawDiff);
+      const maxTurn = (absYaw > 0.85 ? 7.6 : 5.8) * dt;
+      if (absYaw <= maxTurn) {
+        car.rotationY = desiredYaw;
+      } else {
+        car.rotationY += Math.sign(yawDiff) * maxTurn;
+      }
+
+      // Slow smoothly on sharp corners so turning radius stays tiny and cruiser NEVER orbits a waypoint
+      const turnSlow = absYaw > 1.15 ? 0.16 : Math.max(0.24, 1.0 - absYaw / 1.45);
+      const cruiseSpeed = totalRem < 11.0 ? Math.max(4.5, totalRem * 0.85) : 16.5;
+      const driveSpeed = Math.min(cruiseSpeed, cruiseSpeed * turnSlow);
       car.speed = driveSpeed;
       const dispX = Math.sin(car.rotationY) * driveSpeed * dt;
       const dispZ = Math.cos(car.rotationY) * driveSpeed * dt;
@@ -2208,9 +3007,8 @@ export class DestroyerEngine {
       car.position[2] = res.z;
 
       const movedDist = Math.hypot(car.position[0] - prevX, car.position[2] - prevZ);
-      if (movedDist < 0.08 * dt) {
+      if (movedDist < 0.08 * dt && absYaw < 0.5) {
         this.custodyDriveStuckTimer += dt;
-        // Gently steer toward street waypoint if clipped by a parked vehicle/curb
         if (this.custodyDriveStuckTimer > 0.35) {
           const stepFallback = Math.min(wpDist, 9.0 * dt);
           car.position[0] += (dx / Math.max(0.001, wpDist)) * stepFallback;
@@ -2295,10 +3093,28 @@ export class DestroyerEngine {
     }
   }
 
-  public onCrimeReported(cx: number, _cy: number, cz: number, callerLabel: string): void {
+  private getCrimeHideDurationSeconds(callerLabel: string): number {
+    if (/gun|shot|vehicle assault|ram|murder/i.test(callerLabel)) return 600; // 10:00 severe gunfire / vehicle assault
+    if (/officer assaulted|hit & run/i.test(callerLabel)) return 420;       // 07:00 assaulting officer / hit & run
+    if (/cruiser|blocked/i.test(callerLabel)) return 360;                   // 06:00 punching / blocking police car
+    return 300;                                                             // 05:00 single punch / citizen 911 / petty CCTV
+  }
+
+  public onCrimeReported(cx: number, cy: number, cz: number, callerLabel: string): void {
     if (this.isJailed) return;
-    this.policeAlertActive = true;
-    this.policeAlertTimer = 38.0;
+    const crimeDuration = this.getCrimeHideDurationSeconds(callerLabel);
+    if (!this.policeAlertActive) {
+      this.policeAlertActive = true;
+      this.policeAlertTimer = crimeDuration;
+      this.policeHideTotalSeconds = crimeDuration;
+    } else {
+      const bumped = Math.max(this.policeAlertTimer + 30.0, crimeDuration);
+      this.policeAlertTimer = Math.min(600.0, bumped);
+      this.policeHideTotalSeconds = Math.max(this.policeHideTotalSeconds, this.policeAlertTimer);
+    }
+    this.lastKnownPlayerX = cx;
+    this.lastKnownPlayerY = cy;
+    this.lastKnownPlayerZ = cz;
     this.policeWantedLevel = Math.min(5, this.policeWantedLevel + 1);
     this.policeCallerInfo = callerLabel;
 
@@ -2353,7 +3169,15 @@ export class DestroyerEngine {
         }
       }
       if (pickIdx >= 0) {
-        this.policeCarAgents[pickIdx].dispatched = true;
+        const picked = this.policeCarAgents[pickIdx];
+        picked.dispatched = true;
+        picked.loopWindowTimer = 0;
+        picked.loopCumYaw = 0;
+        picked.loopEscapeTimer = 0;
+        picked.forceDirectTarget = false;
+        picked.loopSampleX = picked.vehicle.position[0];
+        picked.loopSampleZ = picked.vehicle.position[2];
+        picked.lastTrackYaw = picked.vehicle.rotationY;
         assigned++;
       } else {
         break;
@@ -2463,7 +3287,32 @@ export class DestroyerEngine {
     const savedDist = this.playerController.cameraDistance;
     const savedEnergy = this.playerController.energy;
 
+    this.preferCubicPlayer = false;
     this.customPlayerGLB = { buffer: arrayBuffer, name: fileName };
+    this.userLockedClip = false;
+    await this.loadAnarchyWorld();
+
+    if (hasExistingPlayer) {
+      this.playerController.position = savedPos;
+      this.playerController.cameraTheta = savedTheta;
+      this.playerController.cameraPhi = savedPhi;
+      this.playerController.rotationY = savedTheta + Math.PI;
+      this.playerController.cameraDistance = savedDist;
+      this.playerController.energy = savedEnergy;
+    }
+  }
+
+  public async loadCubicCustomPlayer(): Promise<void> {
+    if (this.isDeviceLost) return;
+    const hasExistingPlayer = this.playerController.entityId >= 0;
+    const savedPos: [number, number, number] = [...this.playerController.position];
+    const savedTheta = this.playerController.cameraTheta;
+    const savedPhi = this.playerController.cameraPhi;
+    const savedDist = this.playerController.cameraDistance;
+    const savedEnergy = this.playerController.energy;
+
+    this.preferCubicPlayer = true;
+    this.customPlayerGLB = null;
     this.userLockedClip = false;
     await this.loadAnarchyWorld();
 
@@ -2484,6 +3333,7 @@ export class DestroyerEngine {
     this.animController.clear();
     this.npcAnimController.clear();
     this.citizenAnimController.clear();
+    this.cubicAnimController.clear();
     this.renderer.clearDiffuseAtlas();
     this.renderer.waveFactor = 0.0;
     this.playerController.extraEntityIds = [];
@@ -2509,14 +3359,30 @@ export class DestroyerEngine {
     this.citizenAgents = [];
     this.policeOfficers = [];
     this.policeCarAgents = [];
+    this.trafficCarAgents = [];
+    this.semaphoreNodes = [];
+    this.semaphoreGridLookup.fill(-1);
+    this.semaphoreElapsed = 0;
+    this.vehicleFireSlots = [];
     this.cctvNodes = [];
     this.citizenHasSkinning = false;
     this.citizenWalkClipName = null;
     this.citizenPhoneClipName = null;
+    this.citizenPunchClipName = null;
+    this.citizenRagdollAirClipName = null;
+    this.citizenRagdollGroundClipName = null;
     this.citizenJointCount = 0;
+    this.cubicHasSkinning = false;
+    this.cubicJointCount = 0;
+    this.cubicJointOffset = 0;
     this.citizenSimTime = 0;
     this.policeAlertActive = false;
     this.policeAlertTimer = 0;
+    this.policeHideTotalSeconds = 0;
+    this.policeSpotted = false;
+    this.lastKnownPlayerX = 0;
+    this.lastKnownPlayerY = 0;
+    this.lastKnownPlayerZ = 25;
     this.policeWantedLevel = 0;
     this.policeDispatchCount = 0;
     this.policeCallerInfo = '';
@@ -2542,11 +3408,11 @@ export class DestroyerEngine {
     this.playerController.activeVehicleIndex = -1;
     this.playerController.nearbyVehicleIndex = -1;
     this.npcHitTimer = 0;
-    this.citizenPunchClipName = null;
     this.custodyStage = 'NONE';
     this.custodyCarIdx = -1;
     this.custodyOfficerIdx = -1;
     this.custodyEscortTimer = 0;
+    this.custodyDriveTotalTimer = 0;
     this.custodyDistLeft = 0;
     this.offenseCount = 0;
     this.firstHooliganEligible = false;
@@ -2557,18 +3423,42 @@ export class DestroyerEngine {
     this.garbageItems = [];
     this.policeJailGateEntityId = -1;
     this.policeJailGateOpenFactor = 1.0;
+    this.cityLandmarks = [];
+    this.animatedRideNodes = [];
+    this.stadiumMatchSpec = null;
+    this.stadiumPlayers = [];
+    this.stadiumRagdollPoolOffsets = [];
+    this.stadiumRagdollPoolOwner = [];
+    this.minimapVehiclesBuf = [];
+    this.stadiumSoccerBall = {
+      entityId: -1,
+      x: 350,
+      y: 0.28,
+      z: 68,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      rotX: 0,
+      rotZ: 0,
+      homeScore: 0,
+      awayScore: 0,
+      goalCooldown: 0,
+    };
 
     const device = this.deviceManager.getDevice();
 
     // Pre-configure Day-Night cycle lighting BEFORE initial upload/render
     this.renderer.updateDayNightCycle(0);
 
-    // Whole city around the 10-story business buildings: streets, houses, gas stations, police station, gun shop, prison & billboards
+    // Whole city around the 10-story business buildings: streets, parks, stadium, cemetery, luna park & suburbs
     {
       this.physics.setupDefaultBuildingPhysics();
 
       const buildingData = ProceduralModels.createSingleBuildingWithStairsAndElevator();
       const cityData = CityBuilder.buildWholeCity();
+      this.cityLandmarks = cityData.landmarks;
+      this.stadiumMatchSpec = cityData.stadiumMatch;
+      this.minimapSnapshotBuf.landmarks = cityData.landmarks;
       this.gunShopCounterPos = [...cityData.gunShopCounterPos];
       this.policeJailCellPos = [...cityData.policeJailCellPos];
       this.physics.addCityColliders(cityData.colliders);
@@ -2586,6 +3476,8 @@ export class DestroyerEngine {
         { entryId: 'babylon-vintage-coupe', id: 'online_babylon_coupe', position: [-24.0, 0.06, 37.8], rotationY: Math.PI * 0.5 },
         { entryId: 'kenney-truck-yellow', id: 'online_kenney_yellow_truck', position: [2.0, 0.06, 44.5], rotationY: -Math.PI * 0.5 },
         { entryId: 'khr-cesium-milk-truck', id: 'online_cesium_milk_truck', position: [36.0, 0.06, 30.2], rotationY: Math.PI * 0.5 },
+        { entryId: 'kenney-truck-green', id: 'online_kenney_green_truck', position: [58.0, 0.06, -34.0], rotationY: -Math.PI * 0.5 },
+        { entryId: 'kenney-truck-purple', id: 'online_kenney_purple_van', position: [-76.0, 0.06, 99.0], rotationY: Math.PI * 0.5 },
       ];
 
       interface LoadedOnlineCarSpec {
@@ -2646,6 +3538,7 @@ export class DestroyerEngine {
         this.createBillboardCanvasTexture(false),
         this.createBillboardCanvasTexture(true),
       ]);
+      const cubicCitizenRig = ProceduralModels.createCubicCustomCharacter();
 
       this.isCustomPlayerRig = resolvedPlayer.isCustomRig;
       this.activePlayerSourceLabel = resolvedPlayer.sourceLabel;
@@ -2871,6 +3764,36 @@ export class DestroyerEngine {
       const citizenOutfitMatLists: number[][] = citizenOutfitTints.map(registerTintedRemyMaterials);
       const policeOutfitMatList: number[] = registerTintedRemyMaterials([0.16, 0.30, 0.68]);
 
+      const cubicJacketPalettes: [number, number, number][] = [
+        [0.14, 0.78, 0.92], // Cyan Bomber
+        [0.96, 0.44, 0.14], // Tangerine Street
+        [0.18, 0.78, 0.46], // Emerald Hoodie
+        [0.90, 0.18, 0.28], // Crimson Jacket
+        [0.24, 0.48, 0.94], // Cobalt Track
+        [0.96, 0.78, 0.16], // Varsity Gold
+        [0.64, 0.34, 0.92], // Neon Violet
+        [0.24, 0.28, 0.34], // Graphite Tech
+        [0.52, 0.88, 0.22], // Lime Skate
+        [0.92, 0.38, 0.68], // Magenta Retro
+        [0.86, 0.60, 0.26], // Amber Workwear
+        [0.90, 0.92, 0.96], // Frost White
+      ];
+      const cubicShoesMatId = this.entityManager.registerMaterial(cubicCitizenRig.primitives[0].material!);
+      const cubicPantsMatId = this.entityManager.registerMaterial(cubicCitizenRig.primitives[1].material!);
+      const cubicSkinMatId = this.entityManager.registerMaterial(cubicCitizenRig.primitives[3].material!);
+      const cubicHairMatId = this.entityManager.registerMaterial(cubicCitizenRig.primitives[4].material!);
+      const cubicOutfitMatLists: number[][] = cubicJacketPalettes.map((col) => {
+        const jacketMatId = this.entityManager.registerMaterial({
+          baseColor: [col[0], col[1], col[2], 1.0],
+          emissiveColor: [0, 0, 0, 0],
+          roughness: 0.54,
+          metallic: 0.12,
+          ao: 1.0,
+          alphaCutoff: 0.5,
+        });
+        return [cubicShoesMatId, cubicPantsMatId, jacketMatId, cubicSkinMatId, cubicHairMatId];
+      });
+
       const onlineCarMatLists = loadedOnlineCars.map((car) =>
         this.registerTexturedPrimitivesMaterials(
           car.primitives,
@@ -3019,8 +3942,9 @@ export class DestroyerEngine {
         this.npcHitClipName = null;
       }
 
-      // Register 5 Shared Remy Crowd + Police Skeleton Tracks (starts at citizenJointOffset, well within 2048 joints)
+      // Register 6 Shared Remy Tracks + 28 Remy Ragdoll Slots (18 citizens + 10 officers)
       this.citizenJointOffset = this.npcJointOffset + this.npcAnimController.joints.length;
+      let nextJointFree = this.citizenJointOffset;
       if (remyCitizenRig.hasSkinning && remyCitizenRig.joints.length > 0) {
         this.citizenHasSkinning = true;
         this.citizenJointCount = remyCitizenRig.joints.length;
@@ -3028,8 +3952,9 @@ export class DestroyerEngine {
         for (const clip of remyCitizenRig.clips) {
           this.citizenAnimController.addClip(clip);
         }
-        const totalNeeded = this.citizenJointOffset + this.citizenTrackCount * this.citizenJointCount;
-        this.entityManager.totalJointsCount = Math.min(this.entityManager.maxJoints, totalNeeded);
+        const ragdollReserveSlots = 34; // 18 Remy street citizens + 10 police officers + 6 pooled Stadium footballers
+        nextJointFree = this.citizenJointOffset + (this.citizenTrackCount + ragdollReserveSlots) * this.citizenJointCount;
+        this.entityManager.totalJointsCount = Math.min(this.entityManager.maxJoints, nextJointFree);
         for (let t = 0; t < this.citizenTrackCount; t++) {
           const trackOff = this.citizenJointOffset + t * this.citizenJointCount;
           if (trackOff + this.citizenJointCount <= this.entityManager.maxJoints) {
@@ -3046,6 +3971,32 @@ export class DestroyerEngine {
         this.citizenPunchClipName =
           remyCitizenRig.clips.find((c) => /punch|jab|hit|attack/i.test(c.name))?.name ||
           this.citizenWalkClipName;
+        this.citizenRagdollAirClipName =
+          remyCitizenRig.clips.find((c) => /ragdoll_airborne/i.test(c.name))?.name ||
+          remyCitizenRig.clips.find((c) => /jump/i.test(c.name))?.name ||
+          this.citizenWalkClipName;
+        this.citizenRagdollGroundClipName =
+          remyCitizenRig.clips.find((c) => /ragdoll_ground/i.test(c.name))?.name ||
+          this.citizenRagdollAirClipName;
+      }
+
+      // Register 6 Shared Cubic Character Tracks + 12 Cubic Ragdoll Slots (5 joints/slot = 90 joints total!)
+      this.cubicJointOffset = nextJointFree;
+      this.cubicJointCount = cubicCitizenRig.joints.length;
+      if (this.cubicJointCount > 0) {
+        this.cubicHasSkinning = true;
+        this.cubicAnimController.registerSkeleton(cubicCitizenRig.joints);
+        for (const clip of cubicCitizenRig.clips) {
+          this.cubicAnimController.addClip(clip);
+        }
+        const cubicTotalNeeded = this.cubicJointOffset + (this.cubicTrackCount + 12) * this.cubicJointCount;
+        this.entityManager.totalJointsCount = Math.min(this.entityManager.maxJoints, Math.max(this.entityManager.totalJointsCount, cubicTotalNeeded));
+        for (let t = 0; t < this.cubicTrackCount; t++) {
+          const trackOff = this.cubicJointOffset + t * this.cubicJointCount;
+          if (trackOff + this.cubicJointCount <= this.entityManager.maxJoints) {
+            this.cubicAnimController.writeBindPoseTo(this.entityManager.jointMatrices, trackOff);
+          }
+        }
       }
 
       // Queue ALL Geometries & Register Meshes in exact synchronized order
@@ -3130,6 +4081,10 @@ export class DestroyerEngine {
         queueMesh(p, p.name || `Remy_Citizen_Part_${pIdx}`, 1.9, true)
       );
 
+      const cubicMeshIds: number[] = cubicCitizenRig.primitives.map((p, pIdx) =>
+        queueMesh(p, p.name || `Cubic_Citizen_Part_${pIdx}`, 1.9, true)
+      );
+
       const onlineCarMeshIdLists: number[][] = loadedOnlineCars.map((car) =>
         car.primitives.map((p, pIdx) =>
           queueMesh(p, `${car.id}_Part_${pIdx}`, 3.5, false)
@@ -3193,6 +4148,54 @@ export class DestroyerEngine {
         });
         if (cEntId >= 0) {
           this.cityEntityIds.push(cEntId);
+          if (pl.animTag) {
+            const piv = pl.animPivot ?? pl.position;
+            this.animatedRideNodes.push({
+              entityId: cEntId,
+              tag: pl.animTag,
+              pivotX: piv[0],
+              pivotY: piv[1],
+              pivotZ: piv[2],
+              phase: pl.animPhase ?? 0,
+              sphereRadius: pl.sphereRadius,
+            });
+          }
+        }
+      }
+
+      // Spawn High-Altitude Drifting 3D Sky Clouds (flags: 5 = visible + bypass radial distance cull)
+      for (let clIdx = 0; clIdx < cityData.clouds.length; clIdx++) {
+        const cl = cityData.clouds[clIdx];
+        const meshId = cityMeshMap.get(cl.meshKey);
+        if (meshId === undefined) continue;
+        const matId = cityMatMap.get('cloud_sky') ?? interiorAccentMatId;
+        const halfA = cl.rotationY * 0.5;
+        const sinH = Math.sin(halfA);
+        const cosH = Math.cos(halfA);
+        Mat4.fromTRSValues(cl.x, cl.y, cl.z, 0, sinH, 0, cosH, cl.scaleX, cl.scaleY, cl.scaleZ, this.tempCloudMat);
+        const clEntId = this.entityManager.addEntity({
+          meshId,
+          materialId: matId,
+          worldMatrix: this.tempCloudMat,
+          sphereCenter: [cl.x, cl.y, cl.z, cl.radius],
+          flags: 5,
+          name: cl.name,
+        });
+        if (clEntId >= 0) {
+          this.cityEntityIds.push(clEntId);
+          this.cloudNodes.push({
+            entityId: clEntId,
+            x: cl.x,
+            y: cl.y,
+            z: cl.z,
+            scaleX: cl.scaleX,
+            scaleY: cl.scaleY,
+            scaleZ: cl.scaleZ,
+            sinH,
+            cosH,
+            speed: cl.speed,
+            radius: cl.radius,
+          });
         }
       }
 
@@ -3246,6 +4249,7 @@ export class DestroyerEngine {
           carSpec.position[2],
           carSpec.rotationY
         );
+        const vehicleIdx = this.vehicles.length;
         const vehicle: DriveableVehicle = {
           id: carSpec.id,
           name: carSpec.name,
@@ -3266,6 +4270,60 @@ export class DestroyerEngine {
         };
         this.vehicles.push(vehicle);
         this.physics.registerVehicle(vehicle);
+
+        if (carSpec.isTraffic) {
+          const tAxis: 'x' | 'z' = carSpec.trafficAxis ?? (Math.abs(Math.sin(carSpec.rotationY)) > 0.7 ? 'x' : 'z');
+          const tDir: 1 | -1 =
+            carSpec.trafficDir ??
+            ((tAxis === 'x' ? Math.sin(carSpec.rotationY) : Math.cos(carSpec.rotationY)) >= 0 ? 1 : -1);
+          const lane = tAxis === 'x' ? carSpec.position[2] : carSpec.position[0];
+          this.trafficCarAgents.push({
+            vehicle,
+            vehicleIndex: vehicleIdx,
+            patrolAxis: tAxis,
+            laneCoord: lane,
+            patrolDir: tDir,
+            speed: 9.8 + (this.trafficCarAgents.length % 4) * 0.85,
+            lastIntersectionKey: -1,
+            turnCooldown: 0,
+            turnSeed: ((this.trafficCarAgents.length + 7) * 2654435761) >>> 0,
+            stunTimer: 0,
+            prevHealth: 100,
+            stuckTimer: 0,
+            lastSampleX: carSpec.position[0],
+            lastSampleZ: carSpec.position[2],
+          });
+        }
+      }
+
+      // Pre-allocate 16 Pooled Burning Fire + Rising Smoke Plumes for Wrecked Cars (zero alloc)
+      const fireCoreMeshId = cityMeshMap.get('wreck_fire_core');
+      const fireSmokeMeshId = cityMeshMap.get('wreck_fire_smoke');
+      const fireCoreMatId = cityMatMap.get('wreck_fire_mat') ?? btnDownMatId;
+      const fireSmokeMatId = cityMatMap.get('wreck_smoke_mat') ?? concreteMatId;
+      if (fireCoreMeshId !== undefined && fireSmokeMeshId !== undefined) {
+        Mat4.fromTranslation([0, -60, 0], cityRotMat);
+        for (let fs = 0; fs < 16; fs++) {
+          const coreEntityId = this.entityManager.addEntity({
+            meshId: fireCoreMeshId,
+            materialId: fireCoreMatId,
+            worldMatrix: cityRotMat,
+            sphereCenter: [0, -60, 0, 2.2],
+            flags: 0,
+            name: `Wreck_Fire_Core_${fs}`,
+          });
+          const smokeEntityId = this.entityManager.addEntity({
+            meshId: fireSmokeMeshId,
+            materialId: fireSmokeMatId,
+            worldMatrix: cityRotMat,
+            sphereCenter: [0, -60, 0, 3.0],
+            flags: 0,
+            name: `Wreck_Fire_Smoke_${fs}`,
+          });
+          if (coreEntityId >= 0) this.cityEntityIds.push(coreEntityId);
+          if (smokeEntityId >= 0) this.cityEntityIds.push(smokeEntityId);
+          this.vehicleFireSlots.push({ coreEntityId, smokeEntityId, active: false });
+        }
       }
 
       // Spawn 15 Police Interceptor Patrol Cars (driveable, collidable, patrol lanes & chase/block criminals!)
@@ -3360,12 +4418,13 @@ export class DestroyerEngine {
           patrolDir: isXPatrol
             ? Math.sin(carSpec.rotationY) >= 0 ? 1 : -1
             : Math.cos(carSpec.rotationY) >= 0 ? 1 : -1,
-          minCoord: isXPatrol ? -145 : -95,
-          maxCoord: isXPatrol ? 210 : 165,
-          patrolSpeed: 9.0 + (pIdx % 4) * 1.1,
+          minCoord: isXPatrol ? -224 : -174,
+          maxCoord: isXPatrol ? 288 : 244,
+          patrolSpeed: 10.5 + (pIdx % 4) * 1.1,
           pursuitSpeed: 18.0 + (pIdx % 3) * 1.6,
           evadeTimer: 0,
           evadeSign: (pIdx % 2 === 0 ? 1 : -1),
+          patrolTurnCooldown: 0,
           ramCooldown: 0,
           dispatched: false,
           deployedThisAlert: false,
@@ -3376,6 +4435,17 @@ export class DestroyerEngine {
           homeZ: carSpec.position[2],
           homeRotY: carSpec.rotationY,
           blockedTimer: 0,
+          loopSampleX: carSpec.position[0],
+          loopSampleZ: carSpec.position[2],
+          loopWindowTimer: 0,
+          loopCumYaw: 0,
+          lastTrackYaw: carSpec.rotationY,
+          loopEscapeTimer: 0,
+          loopBreakTargetX: carSpec.position[0],
+          loopBreakTargetZ: carSpec.position[2],
+          forceDirectTarget: false,
+          lastIntersectionKey: -1,
+          patrolTurnSeed: ((pIdx + 1) * 2654435761) >>> 0,
         });
       }
 
@@ -3519,6 +4589,86 @@ export class DestroyerEngine {
             phase: i * 0.65,
             alertCooldown: 0,
           });
+        }
+      }
+
+      // Spawn 3D City Traffic Light Semaphores (EW & NS cantilevered gantries + Red/Yellow/Green lenses)
+      const semGantryMesh = cityMeshMap.get('semaphore_gantry');
+      const semRedMesh = cityMeshMap.get('semaphore_red');
+      const semYellowMesh = cityMeshMap.get('semaphore_yellow');
+      const semGreenMesh = cityMeshMap.get('semaphore_green');
+      const semHousingMat = cityMatMap.get('sem_housing') ?? concreteMatId;
+      const semRedMat = cityMatMap.get('sem_red_on') ?? concreteMatId;
+      const semYellowMat = cityMatMap.get('sem_yellow_on') ?? concreteMatId;
+      const semGreenMat = cityMatMap.get('sem_green_on') ?? concreteMatId;
+      if (semGantryMesh !== undefined && semRedMesh !== undefined && semYellowMesh !== undefined && semGreenMesh !== undefined) {
+        const spawnSemaphorePole = (posX: number, posZ: number, rotY: number, label: string) => {
+          const halfY = rotY * 0.5;
+          Mat4.fromTranslationRotationScale([posX, 0, posZ], [0, Math.sin(halfY), 0, Math.cos(halfY)], [1, 1, 1], cityRotMat);
+          const gantryId = this.entityManager.addEntity({
+            meshId: semGantryMesh,
+            materialId: semHousingMat,
+            worldMatrix: cityRotMat,
+            sphereCenter: [posX, 2.7, posZ, 5.8],
+            flags: 1,
+            name: `${label}_Gantry`,
+          });
+          const redId = this.entityManager.addEntity({
+            meshId: semRedMesh,
+            materialId: semRedMat,
+            worldMatrix: cityRotMat,
+            sphereCenter: [posX, 3.8, posZ, 5.8],
+            flags: 1,
+            name: `${label}_Red`,
+          });
+          const yellowId = this.entityManager.addEntity({
+            meshId: semYellowMesh,
+            materialId: semYellowMat,
+            worldMatrix: cityRotMat,
+            sphereCenter: [posX, 3.8, posZ, 5.8],
+            flags: 1,
+            name: `${label}_Yellow`,
+          });
+          const greenId = this.entityManager.addEntity({
+            meshId: semGreenMesh,
+            materialId: semGreenMat,
+            worldMatrix: cityRotMat,
+            sphereCenter: [posX, 3.8, posZ, 5.8],
+            flags: 1,
+            name: `${label}_Green`,
+          });
+          if (gantryId >= 0) this.cityEntityIds.push(gantryId);
+          if (redId >= 0) this.cityEntityIds.push(redId);
+          if (yellowId >= 0) this.cityEntityIds.push(yellowId);
+          if (greenId >= 0) this.cityEntityIds.push(greenId);
+          return { redId, yellowId, greenId };
+        };
+
+        for (let sIdx = 0; sIdx < cityData.semaphores.length; sIdx++) {
+          const sem = cityData.semaphores[sIdx];
+          const ew = spawnSemaphorePole(sem.stX + 7.6, sem.avZ + 7.6, 0, `${sem.name}_EW`);
+          const ns = spawnSemaphorePole(sem.stX + 7.6, sem.avZ - 7.6, Math.PI * 0.5, `${sem.name}_NS`);
+          const nodeIdx = this.semaphoreNodes.length;
+          const semNode = {
+            avIdx: sem.avIdx,
+            stIdx: sem.stIdx,
+            phaseOffset: sem.phaseOffset,
+            cycleSeconds: sem.cycleSeconds,
+            ewRedId: ew.redId,
+            ewYellowId: ew.yellowId,
+            ewGreenId: ew.greenId,
+            nsRedId: ns.redId,
+            nsYellowId: ns.yellowId,
+            nsGreenId: ns.greenId,
+            ewState: 2,
+            nsState: 0,
+          };
+          this.semaphoreNodes.push(semNode);
+          const gridIdx = sem.avIdx * 9 + sem.stIdx;
+          if (gridIdx >= 0 && gridIdx < this.semaphoreGridLookup.length) {
+            this.semaphoreGridLookup[gridIdx] = nodeIdx;
+          }
+          this.applySemaphoreNodeVisibility(semNode);
         }
       }
 
@@ -3858,15 +5008,35 @@ export class DestroyerEngine {
         height: 1.45,
       });
 
-      // Spawn 24 Scaled & Differently Colored Remy Street Citizens + Mobile Phones + 6 Navy Police Officers
+      // Spawn 30 Scaled Street Characters (18 Tinted Remy + 12 Cool Cubic Custom Characters) with Unique Props & Personalities + 10 Officers
       if (citizenMeshIds.length > 0 && this.citizenHasSkinning) {
         const phoneMeshId = cityMeshMap.get('citizen_mobile_phone') ?? -1;
         const phoneMatId = cityMatMap.get('phone_screen') ?? btnUpMatId;
+        const propMeshMap: Record<
+          'briefcase' | 'backpack' | 'cap' | 'sunglasses' | 'coffee' | 'hardhat' | 'wrench' | 'headphones',
+          { meshId: number; matId: number }
+        > = {
+          briefcase: { meshId: cityMeshMap.get('prop_briefcase') ?? -1, matId: cityMatMap.get('prop_mat_leather') ?? furnitureMatId },
+          backpack: { meshId: cityMeshMap.get('prop_backpack') ?? -1, matId: cityMatMap.get('prop_mat_backpack') ?? btnDownMatId },
+          cap: { meshId: cityMeshMap.get('prop_cap') ?? -1, matId: cityMatMap.get('prop_mat_cap') ?? btnDownMatId },
+          sunglasses: { meshId: cityMeshMap.get('prop_sunglasses') ?? -1, matId: cityMatMap.get('prop_mat_shades') ?? metalTrimMatId },
+          coffee: { meshId: cityMeshMap.get('prop_coffee') ?? -1, matId: cityMatMap.get('prop_mat_coffee') ?? interiorAccentMatId },
+          hardhat: { meshId: cityMeshMap.get('prop_hardhat') ?? -1, matId: cityMatMap.get('prop_mat_hardhat') ?? elevatorMatId },
+          wrench: { meshId: cityMeshMap.get('prop_wrench') ?? -1, matId: cityMatMap.get('prop_mat_wrench') ?? metalTrimMatId },
+          headphones: { meshId: cityMeshMap.get('prop_headphones') ?? -1, matId: cityMatMap.get('prop_mat_headphones') ?? doorMatId },
+        };
+        const propKindsCycle: ('briefcase' | 'backpack' | 'cap' | 'sunglasses' | 'coffee' | 'hardhat' | 'wrench' | 'headphones')[] = [
+          'briefcase', 'backpack', 'cap', 'sunglasses', 'coffee', 'hardhat', 'wrench', 'headphones',
+        ];
+        const traitCycle: ('CALLER' | 'FLEE' | 'FIGHTER')[] = ['CALLER', 'FLEE', 'FIGHTER'];
+
         const phoneTrackOffset = this.citizenJointOffset + 3 * this.citizenJointCount;
         const policeTrackOffset = this.citizenJointOffset + 4 * this.citizenJointCount;
+        const policePunchTrackOffset = this.citizenJointOffset + 5 * this.citizenJointCount;
 
         const citizenRoutes: {
           name: string;
+          rigType: 'remy' | 'cubic';
           axis: 'x' | 'z';
           fixedCoord: number;
           min: number;
@@ -3877,48 +5047,71 @@ export class DestroyerEngine {
           scaleY: number;
           speed: number;
         }[] = [
-          { name: 'Citizen_MainBlvd_N1', axis: 'x', fixedCoord: 26.2, min: -22, max: 22, start: 8, dir: 1, scaleXZ: 1.00, scaleY: 1.02, speed: 1.45 },
-          { name: 'Citizen_MainBlvd_N2', axis: 'x', fixedCoord: 26.5, min: 38, max: 86, start: 54, dir: -1, scaleXZ: 0.94, scaleY: 0.92, speed: 1.35 },
-          { name: 'Citizen_MainBlvd_S1', axis: 'x', fixedCoord: 41.8, min: -24, max: 22, start: -8, dir: -1, scaleXZ: 1.06, scaleY: 1.08, speed: 1.50 },
-          { name: 'Citizen_MainBlvd_S2', axis: 'x', fixedCoord: 41.5, min: 38, max: 86, start: 64, dir: 1, scaleXZ: 0.90, scaleY: 0.95, speed: 1.38 },
-          { name: 'Citizen_MainBlvd_W1', axis: 'x', fixedCoord: 26.3, min: -88, max: -40, start: -62, dir: 1, scaleXZ: 1.08, scaleY: 1.12, speed: 1.55 },
-          { name: 'Citizen_MainBlvd_W2', axis: 'x', fixedCoord: 41.9, min: -88, max: -40, start: -52, dir: -1, scaleXZ: 0.92, scaleY: 0.90, speed: 1.32 },
-          { name: 'Citizen_MainBlvd_E1', axis: 'x', fixedCoord: 26.4, min: 104, max: 152, start: 122, dir: 1, scaleXZ: 1.02, scaleY: 1.05, speed: 1.42 },
-          { name: 'Citizen_MainBlvd_E2', axis: 'x', fixedCoord: 41.7, min: 104, max: 152, start: 138, dir: -1, scaleXZ: 0.89, scaleY: 0.91, speed: 1.28 },
-          { name: 'Citizen_CivicSt_1', axis: 'z', fixedCoord: -25.4, min: -24, max: 24, start: 4, dir: 1, scaleXZ: 1.04, scaleY: 1.10, speed: 1.48 },
-          { name: 'Citizen_CivicSt_2', axis: 'z', fixedCoord: -38.6, min: 44, max: 94, start: 70, dir: -1, scaleXZ: 0.95, scaleY: 0.94, speed: 1.36 },
-          { name: 'Citizen_CommerceSt_1', axis: 'z', fixedCoord: 23.4, min: -24, max: 24, start: -10, dir: 1, scaleXZ: 0.91, scaleY: 0.93, speed: 1.40 },
-          { name: 'Citizen_CommerceSt_2', axis: 'z', fixedCoord: 36.6, min: 44, max: 94, start: 58, dir: 1, scaleXZ: 1.10, scaleY: 1.14, speed: 1.58 },
-          { name: 'Citizen_SouthBlvd_C1', axis: 'x', fixedCoord: 96.2, min: -24, max: 22, start: -4, dir: 1, scaleXZ: 0.98, scaleY: 1.00, speed: 1.44 },
-          { name: 'Citizen_SouthBlvd_E1', axis: 'x', fixedCoord: 96.2, min: 38, max: 86, start: 56, dir: -1, scaleXZ: 0.88, scaleY: 0.89, speed: 1.30 },
-          { name: 'Citizen_SouthBlvd_W1', axis: 'x', fixedCoord: 96.2, min: -88, max: -40, start: -68, dir: 1, scaleXZ: 1.05, scaleY: 1.06, speed: 1.46 },
-          { name: 'Citizen_NorthAve_C1', axis: 'x', fixedCoord: -26.2, min: -22, max: 22, start: -12, dir: 1, scaleXZ: 0.96, scaleY: 0.97, speed: 1.38 },
-          { name: 'Citizen_NorthAve_E1', axis: 'x', fixedCoord: -26.2, min: 38, max: 86, start: 68, dir: -1, scaleXZ: 1.03, scaleY: 1.04, speed: 1.42 },
-          { name: 'Citizen_NorthAve_W1', axis: 'x', fixedCoord: -41.8, min: -88, max: -40, start: -58, dir: -1, scaleXZ: 0.93, scaleY: 0.96, speed: 1.34 },
-          { name: 'Citizen_MarketSt_1', axis: 'z', fixedCoord: 89.4, min: -24, max: 24, start: 12, dir: -1, scaleXZ: 1.01, scaleY: 1.03, speed: 1.45 },
-          { name: 'Citizen_MarketSt_2', axis: 'z', fixedCoord: 102.6, min: 44, max: 94, start: 78, dir: 1, scaleXZ: 0.90, scaleY: 0.88, speed: 1.31 },
-          { name: 'Citizen_PlazaFront_1', axis: 'x', fixedCoord: 22.8, min: -16, max: 16, start: -10, dir: 1, scaleXZ: 0.97, scaleY: 1.01, speed: 1.40 },
-          { name: 'Citizen_PlazaFront_2', axis: 'x', fixedCoord: 24.0, min: -18, max: 18, start: 11, dir: -1, scaleXZ: 1.07, scaleY: 1.09, speed: 1.52 },
-          { name: 'Citizen_HarborBlvd_1', axis: 'x', fixedCoord: 41.8, min: 168, max: 214, start: 184, dir: 1, scaleXZ: 0.94, scaleY: 0.98, speed: 1.39 },
-          { name: 'Citizen_FarWest_1', axis: 'x', fixedCoord: 26.2, min: -150, max: -104, start: -124, dir: -1, scaleXZ: 1.02, scaleY: 1.04, speed: 1.47 },
+          // 18 Remy Citizens
+          { name: 'Citizen_MainBlvd_N1', rigType: 'remy', axis: 'x', fixedCoord: 26.2, min: -22, max: 22, start: 8, dir: 1, scaleXZ: 1.00, scaleY: 1.02, speed: 1.45 },
+          { name: 'Citizen_MainBlvd_N2', rigType: 'remy', axis: 'x', fixedCoord: 26.5, min: 38, max: 86, start: 54, dir: -1, scaleXZ: 0.94, scaleY: 0.92, speed: 1.35 },
+          { name: 'Citizen_MainBlvd_S1', rigType: 'remy', axis: 'x', fixedCoord: 41.8, min: -24, max: 22, start: -8, dir: -1, scaleXZ: 1.06, scaleY: 1.08, speed: 1.50 },
+          { name: 'Citizen_MainBlvd_S2', rigType: 'remy', axis: 'x', fixedCoord: 41.5, min: 38, max: 86, start: 64, dir: 1, scaleXZ: 0.90, scaleY: 0.95, speed: 1.38 },
+          { name: 'Citizen_MainBlvd_W1', rigType: 'remy', axis: 'x', fixedCoord: 26.3, min: -88, max: -40, start: -62, dir: 1, scaleXZ: 1.08, scaleY: 1.12, speed: 1.55 },
+          { name: 'Citizen_MainBlvd_W2', rigType: 'remy', axis: 'x', fixedCoord: 41.9, min: -88, max: -40, start: -52, dir: -1, scaleXZ: 0.92, scaleY: 0.90, speed: 1.32 },
+          { name: 'Citizen_MainBlvd_E1', rigType: 'remy', axis: 'x', fixedCoord: 26.4, min: 104, max: 152, start: 122, dir: 1, scaleXZ: 1.02, scaleY: 1.05, speed: 1.42 },
+          { name: 'Citizen_MainBlvd_E2', rigType: 'remy', axis: 'x', fixedCoord: 41.7, min: 104, max: 152, start: 138, dir: -1, scaleXZ: 0.89, scaleY: 0.91, speed: 1.28 },
+          { name: 'Citizen_CivicSt_1', rigType: 'remy', axis: 'z', fixedCoord: -25.4, min: -24, max: 24, start: 4, dir: 1, scaleXZ: 1.04, scaleY: 1.10, speed: 1.48 },
+          { name: 'Citizen_CivicSt_2', rigType: 'remy', axis: 'z', fixedCoord: -38.6, min: 44, max: 94, start: 70, dir: -1, scaleXZ: 0.95, scaleY: 0.94, speed: 1.36 },
+          { name: 'Citizen_CommerceSt_1', rigType: 'remy', axis: 'z', fixedCoord: 23.4, min: -24, max: 24, start: -10, dir: 1, scaleXZ: 0.91, scaleY: 0.93, speed: 1.40 },
+          { name: 'Citizen_CommerceSt_2', rigType: 'remy', axis: 'z', fixedCoord: 36.6, min: 44, max: 94, start: 58, dir: 1, scaleXZ: 1.10, scaleY: 1.14, speed: 1.58 },
+          { name: 'Citizen_SouthBlvd_C1', rigType: 'remy', axis: 'x', fixedCoord: 96.2, min: -24, max: 22, start: -4, dir: 1, scaleXZ: 0.98, scaleY: 1.00, speed: 1.44 },
+          { name: 'Citizen_SouthBlvd_E1', rigType: 'remy', axis: 'x', fixedCoord: 96.2, min: 38, max: 86, start: 56, dir: -1, scaleXZ: 0.88, scaleY: 0.89, speed: 1.30 },
+          { name: 'Citizen_NorthAve_C1', rigType: 'remy', axis: 'x', fixedCoord: -26.2, min: -22, max: 22, start: -12, dir: 1, scaleXZ: 0.96, scaleY: 0.97, speed: 1.38 },
+          { name: 'Citizen_NorthAve_E1', rigType: 'remy', axis: 'x', fixedCoord: -26.2, min: 38, max: 86, start: 68, dir: -1, scaleXZ: 1.03, scaleY: 1.04, speed: 1.42 },
+          { name: 'Citizen_PlazaFront_1', rigType: 'remy', axis: 'x', fixedCoord: 22.8, min: -16, max: 16, start: -10, dir: 1, scaleXZ: 0.97, scaleY: 1.01, speed: 1.40 },
+          { name: 'Citizen_HarborBlvd_1', rigType: 'remy', axis: 'x', fixedCoord: 41.8, min: 168, max: 214, start: 184, dir: 1, scaleXZ: 0.94, scaleY: 0.98, speed: 1.39 },
+          // 12 Cool Stylized Cubic Custom Street Characters
+          { name: 'CubicCitizen_Plaza_A', rigType: 'cubic', axis: 'x', fixedCoord: 23.8, min: -18, max: 18, start: 6, dir: -1, scaleXZ: 1.04, scaleY: 1.04, speed: 1.52 },
+          { name: 'CubicCitizen_MainBlvd_W', rigType: 'cubic', axis: 'x', fixedCoord: 26.8, min: -84, max: -42, start: -48, dir: -1, scaleXZ: 0.98, scaleY: 1.00, speed: 1.46 },
+          { name: 'CubicCitizen_MainBlvd_C', rigType: 'cubic', axis: 'x', fixedCoord: 41.2, min: -22, max: 20, start: 12, dir: -1, scaleXZ: 1.06, scaleY: 1.06, speed: 1.54 },
+          { name: 'CubicCitizen_MainBlvd_E', rigType: 'cubic', axis: 'x', fixedCoord: 42.1, min: 38, max: 88, start: 46, dir: 1, scaleXZ: 0.94, scaleY: 0.96, speed: 1.40 },
+          { name: 'CubicCitizen_GunShop_Sidewalk', rigType: 'cubic', axis: 'z', fixedCoord: 22.8, min: 42, max: 82, start: 50, dir: 1, scaleXZ: 1.08, scaleY: 1.08, speed: 1.50 },
+          { name: 'CubicCitizen_Civic_Walk', rigType: 'cubic', axis: 'z', fixedCoord: -25.8, min: 42, max: 92, start: 78, dir: -1, scaleXZ: 1.00, scaleY: 1.02, speed: 1.44 },
+          { name: 'CubicCitizen_SouthBlvd_W', rigType: 'cubic', axis: 'x', fixedCoord: 96.4, min: -88, max: -40, start: -68, dir: 1, scaleXZ: 1.05, scaleY: 1.06, speed: 1.46 },
+          { name: 'CubicCitizen_NorthAve_W', rigType: 'cubic', axis: 'x', fixedCoord: -41.8, min: -88, max: -40, start: -58, dir: -1, scaleXZ: 0.96, scaleY: 0.98, speed: 1.38 },
+          { name: 'CubicCitizen_MarketSt_1', rigType: 'cubic', axis: 'z', fixedCoord: 89.4, min: -24, max: 24, start: 12, dir: -1, scaleXZ: 1.02, scaleY: 1.04, speed: 1.45 },
+          { name: 'CubicCitizen_MarketSt_2', rigType: 'cubic', axis: 'z', fixedCoord: 102.6, min: 44, max: 94, start: 78, dir: 1, scaleXZ: 0.95, scaleY: 0.95, speed: 1.36 },
+          { name: 'CubicCitizen_FarWest', rigType: 'cubic', axis: 'x', fixedCoord: 26.2, min: -150, max: -104, start: -124, dir: -1, scaleXZ: 1.02, scaleY: 1.04, speed: 1.47 },
+          { name: 'CubicCitizen_Midtown_Walk', rigType: 'cubic', axis: 'x', fixedCoord: 26.0, min: 104, max: 152, start: 140, dir: -1, scaleXZ: 1.01, scaleY: 1.02, speed: 1.43 },
         ];
 
         const spawnMat = Mat4.create();
+        let remySlotCounter = 0;
+        let cubicSlotCounter = 0;
+
         for (let i = 0; i < citizenRoutes.length; i++) {
           const r = citizenRoutes[i];
+          const isCubic = r.rigType === 'cubic' && this.cubicHasSkinning && cubicMeshIds.length > 0;
           const cx = r.axis === 'x' ? r.start : r.fixedCoord;
           const cz = r.axis === 'z' ? r.start : r.fixedCoord;
           const rotY = r.axis === 'x' ? (r.dir > 0 ? Math.PI * 0.5 : -Math.PI * 0.5) : (r.dir > 0 ? 0 : Math.PI);
           const halfY = rotY * 0.5;
           const walkTrackIdx = i % 3;
-          const walkTrackOffset = this.citizenJointOffset + walkTrackIdx * this.citizenJointCount;
-          const matList = citizenOutfitMatLists[i % citizenOutfitMatLists.length];
+
+          const jointBase = isCubic ? this.cubicJointOffset : this.citizenJointOffset;
+          const jointStride = isCubic ? this.cubicJointCount : this.citizenJointCount;
+          const walkTrackOffset = jointBase + walkTrackIdx * jointStride;
+          const fastWalkTrackOffset = jointBase + 2 * jointStride;
+          const charPhoneTrackOffset = isCubic ? jointBase + 3 * jointStride : phoneTrackOffset;
+          const charPunchTrackOffset = isCubic ? jointBase + 4 * jointStride : policePunchTrackOffset;
+          const charIdleTrackOffset = isCubic ? jointBase + 5 * jointStride : jointBase + 0;
+
+          const meshList = isCubic ? cubicMeshIds : citizenMeshIds;
+          const matList = isCubic
+            ? cubicOutfitMatLists[cubicSlotCounter % cubicOutfitMatLists.length]
+            : citizenOutfitMatLists[remySlotCounter % citizenOutfitMatLists.length];
 
           Mat4.fromTRSValues(cx, 0, cz, 0, Math.sin(halfY), 0, Math.cos(halfY), r.scaleXZ, r.scaleY, r.scaleXZ, spawnMat);
           const entIds: number[] = [];
-          for (let pIdx = 0; pIdx < citizenMeshIds.length; pIdx++) {
+          for (let pIdx = 0; pIdx < meshList.length; pIdx++) {
             const entId = this.entityManager.addEntity({
-              meshId: citizenMeshIds[pIdx],
+              meshId: meshList[pIdx],
               materialId: matList[pIdx] ?? matList[0] ?? defaultNpcMatId,
               worldMatrix: spawnMat,
               sphereCenter: [cx, 0.9 * r.scaleY, cz, 1.9],
@@ -3948,10 +5141,44 @@ export class DestroyerEngine {
             }
           }
 
+          const propKind = propKindsCycle[(i * 3 + (isCubic ? 1 : 0)) % propKindsCycle.length];
+          const propAsset = propMeshMap[propKind];
+          let propEntityId = -1;
+          if (propAsset.meshId >= 0) {
+            Mat4.fromTranslation([cx, 1.2 * r.scaleY, cz], this.scratchPropMat);
+            propEntityId = this.entityManager.addEntity({
+              meshId: propAsset.meshId,
+              materialId: propAsset.matId,
+              worldMatrix: this.scratchPropMat,
+              sphereCenter: [cx, 1.2, cz, 0.9],
+              flags: 1,
+              name: `${r.name}_Prop_${propKind}`,
+            });
+            if (propEntityId >= 0) {
+              this.cityEntityIds.push(propEntityId);
+            }
+          }
+
+          let ragdollJointOffset = -1;
+          if (isCubic) {
+            const ragCandOff = this.cubicJointOffset + (this.cubicTrackCount + cubicSlotCounter) * this.cubicJointCount;
+            if (ragCandOff + this.cubicJointCount <= this.entityManager.maxJoints) {
+              ragdollJointOffset = ragCandOff;
+            }
+            cubicSlotCounter++;
+          } else {
+            const ragCandOff = this.citizenJointOffset + (this.citizenTrackCount + remySlotCounter) * this.citizenJointCount;
+            if (ragCandOff + this.citizenJointCount <= this.entityManager.maxJoints) {
+              ragdollJointOffset = ragCandOff;
+            }
+            remySlotCounter++;
+          }
+
+          const trait = traitCycle[i % traitCycle.length];
           const citId = `street_citizen_${i}`;
           const target: import('./physics/JoltPhysics').NPCPunchTarget = {
             id: citId,
-            name: r.name,
+            name: `${r.name} [${trait}]`,
             position: [cx, 0, cz],
             radius: 0.72 * r.scaleXZ,
             height: 1.75 * r.scaleY,
@@ -3960,6 +5187,10 @@ export class DestroyerEngine {
           this.citizenAgents.push({
             id: citId,
             name: r.name,
+            rigType: isCubic ? 'cubic' : 'remy',
+            trait,
+            propKind,
+            propEntityId,
             entityIds: entIds,
             phoneEntityId,
             x: cx,
@@ -3973,16 +5204,45 @@ export class DestroyerEngine {
             maxBound: r.max,
             dir: r.dir,
             walkTrackOffset,
-            phoneTrackOffset,
+            fastWalkTrackOffset,
+            phoneTrackOffset: charPhoneTrackOffset,
+            punchTrackOffset: charPunchTrackOffset,
+            idleTrackOffset: charIdleTrackOffset,
+            ragdollJointOffset,
             stumbleTimer: 0,
+            animPauseTimer: 0,
+            pushVelX: 0,
+            pushVelZ: 0,
             phoneCallTimer: 0,
+            fleeTimer: 0,
+            aggroTimer: 0,
+            punchSwingTimer: 0,
+            attackCooldown: 0,
             usingPhoneTrack: false,
+            usingPunchTrack: false,
+            usingIdleTrack: false,
+            usingRagdollTrack: false,
+            ragdollActive: false,
+            ragdollTimer: 0,
+            ragdollAge: 0,
+            ragdollHitCooldown: 0,
+            ragdollComX: cx,
+            ragdollComY: 0.88 * r.scaleY,
+            ragdollComZ: cz,
+            ragdollVx: 0,
+            ragdollVy: 0,
+            ragdollVz: 0,
+            ragdollPitch: 0,
+            ragdollRoll: 0,
+            ragdollAngVelX: 0,
+            ragdollAngVelY: 0,
+            ragdollAngVelZ: 0,
             punchTarget: target,
           });
         }
 
         // 7 Uniformed Police Officers + 3 Pooled Cruiser Officers (exit patrol cars during pursuit!)
-        const policePunchTrackOffset = this.citizenJointOffset + 5 * this.citizenJointCount;
+        const officerBaseRagdollSlot = this.citizenTrackCount + remySlotCounter;
         const officerSpawns: { name: string; x: number; z: number; axis: 'x' | 'z'; range: number; isCruiserUnit: boolean }[] = [
           { name: 'Officer_Precinct_FrontL', x: -15.5, z: 92.0, axis: 'x', range: 6.0, isCruiserUnit: false },
           { name: 'Officer_Precinct_FrontR', x: -6.5, z: 92.0, axis: 'x', range: 6.0, isCruiserUnit: false },
@@ -4019,6 +5279,10 @@ export class DestroyerEngine {
               this.cityEntityIds.push(entId);
             }
           }
+          const offRagCandOff = this.citizenJointOffset + (officerBaseRagdollSlot + i) * this.citizenJointCount;
+          const offRagdollJointOffset =
+            offRagCandOff + this.citizenJointCount <= this.entityManager.maxJoints ? offRagCandOff : -1;
+
           const offId = `police_officer_${i}`;
           const target: import('./physics/JoltPhysics').NPCPunchTarget = {
             id: offId,
@@ -4045,7 +5309,24 @@ export class DestroyerEngine {
             scaleY: sY,
             trackOffset: policeTrackOffset,
             punchTrackOffset: policePunchTrackOffset,
+            ragdollJointOffset: offRagdollJointOffset,
             usingPunchTrack: false,
+            usingRagdollTrack: false,
+            ragdollActive: false,
+            ragdollTimer: 0,
+            ragdollAge: 0,
+            ragdollHitCooldown: 0,
+            ragdollComX: os.x,
+            ragdollComY: sy + 0.88 * sY,
+            ragdollComZ: os.z,
+            ragdollVx: 0,
+            ragdollVy: 0,
+            ragdollVz: 0,
+            ragdollPitch: 0,
+            ragdollRoll: 0,
+            ragdollAngVelX: 0,
+            ragdollAngVelY: 0,
+            ragdollAngVelZ: 0,
             stumbleTimer: 0,
             kickCooldown: 0,
             firstPunchLanded: false,
@@ -4056,6 +5337,121 @@ export class DestroyerEngine {
             assignedCarIdx: -1,
             punchTarget: target,
           });
+        }
+
+        // 22 Animated Football Players (11 Home Crimson vs 11 Away Cobalt) + Interactive 3D Soccer Ball inside Drive-In Stadium
+        const stadSpec = this.stadiumMatchSpec;
+        if (stadSpec && citizenMeshIds.length > 0) {
+          const homeTeamMatList = registerTintedRemyMaterials([0.92, 0.14, 0.18]);
+          const awayTeamMatList = registerTintedRemyMaterials([0.14, 0.42, 0.94]);
+          const stadPoolBase = officerBaseRagdollSlot + officerSpawns.length;
+          for (let poolIdx = 0; poolIdx < 6; poolIdx++) {
+            const candOff = this.citizenJointOffset + (stadPoolBase + poolIdx) * this.citizenJointCount;
+            if (candOff + this.citizenJointCount <= this.entityManager.maxJoints) {
+              this.stadiumRagdollPoolOffsets.push(candOff);
+              this.stadiumRagdollPoolOwner.push(-1);
+            }
+          }
+
+          const ballMeshId = cityMeshMap.get('soccer_ball');
+          const ballMatId = cityMatMap.get('ball_white') ?? concreteMatId;
+          if (ballMeshId !== undefined) {
+            this.stadiumSoccerBall.x = stadSpec.ballStart[0];
+            this.stadiumSoccerBall.y = stadSpec.ballStart[1];
+            this.stadiumSoccerBall.z = stadSpec.ballStart[2];
+            Mat4.fromTranslation(stadSpec.ballStart, this.tempBallMat);
+            const ballEntId = this.entityManager.addEntity({
+              meshId: ballMeshId,
+              materialId: ballMatId,
+              worldMatrix: this.tempBallMat,
+              sphereCenter: [stadSpec.ballStart[0], stadSpec.ballStart[1], stadSpec.ballStart[2], 0.8],
+              flags: 1,
+              name: 'MetroArena_Soccer_Ball',
+            });
+            if (ballEntId >= 0) {
+              this.stadiumSoccerBall.entityId = ballEntId;
+              this.cityEntityIds.push(ballEntId);
+            }
+          }
+
+          for (let spIdx = 0; spIdx < stadSpec.players.length; spIdx++) {
+            const pSpec = stadSpec.players[spIdx];
+            const facingYaw = pSpec.team === 'HOME' ? 0 : Math.PI;
+            const halfY = facingYaw * 0.5;
+            const matList = pSpec.team === 'HOME' ? homeTeamMatList : awayTeamMatList;
+            const walkTrackOffset = this.citizenJointOffset + (spIdx % 3) * this.citizenJointCount;
+            const fastWalkTrackOffset = this.citizenJointOffset + 2 * this.citizenJointCount;
+            const sXZ = 0.98;
+            const sY = 1.0;
+
+            Mat4.fromTRSValues(
+              pSpec.homeX, 0, pSpec.homeZ,
+              0, Math.sin(halfY), 0, Math.cos(halfY),
+              sXZ, sY, sXZ,
+              spawnMat
+            );
+            const entIds: number[] = [];
+            for (let pIdx = 0; pIdx < citizenMeshIds.length; pIdx++) {
+              const entId = this.entityManager.addEntity({
+                meshId: citizenMeshIds[pIdx],
+                materialId: matList[pIdx] ?? matList[0] ?? defaultNpcMatId,
+                worldMatrix: spawnMat,
+                sphereCenter: [pSpec.homeX, 0.9, pSpec.homeZ, 1.9],
+                flags: 1,
+                animOffset: walkTrackOffset,
+                name: pIdx === 0 ? `Stad_${pSpec.team}_${spIdx + 1}` : `Stad_${pSpec.team}_${spIdx + 1}_P${pIdx}`,
+              });
+              if (entId >= 0) {
+                entIds.push(entId);
+                this.cityEntityIds.push(entId);
+              }
+            }
+            const spId = `stad_player_${spIdx}`;
+            const target: import('./physics/JoltPhysics').NPCPunchTarget = {
+              id: spId,
+              name: `Footballer ${pSpec.team} #${(spIdx % 11) + 1}`,
+              position: [pSpec.homeX, 0, pSpec.homeZ],
+              radius: 0.72,
+              height: 1.75,
+            };
+            this.physics.registerNPCPunchTarget(target);
+            this.stadiumPlayers.push({
+              id: spId,
+              team: pSpec.team,
+              isKeeper: pSpec.isKeeper,
+              entityIds: entIds,
+              homeX: pSpec.homeX,
+              homeZ: pSpec.homeZ,
+              x: pSpec.homeX,
+              z: pSpec.homeZ,
+              rotY: facingYaw,
+              walkTrackOffset,
+              fastWalkTrackOffset,
+              usingFastTrack: false,
+              kickCooldown: 0,
+              ragdollSlotIdx: -1,
+              ragdollActive: false,
+              ragdollTimer: 0,
+              ragdollAge: 0,
+              ragdollHitCooldown: 0,
+              ragdollComX: pSpec.homeX,
+              ragdollComY: 0.88,
+              ragdollComZ: pSpec.homeZ,
+              ragdollVx: 0,
+              ragdollVy: 0,
+              ragdollVz: 0,
+              ragdollPitch: 0,
+              ragdollRoll: 0,
+              ragdollAngVelX: 0,
+              ragdollAngVelY: 0,
+              ragdollAngVelZ: 0,
+              ragdollJointOffset: -1,
+              usingRagdollTrack: false,
+              scaleXZ: sXZ,
+              scaleY: sY,
+              punchTarget: target,
+            });
+          }
         }
       }
 
@@ -4157,6 +5553,13 @@ export class DestroyerEngine {
       this.camera.updatePositionFromSpherical();
     }
 
+    // Pre-allocate Minimap vehicle snapshot buffer (zero per-frame alloc)
+    this.minimapVehiclesBuf = new Array(this.vehicles.length);
+    for (let i = 0; i < this.vehicles.length; i++) {
+      this.minimapVehiclesBuf[i] = { x: 0, z: 0, rotY: 0, kind: 'parked', activeAlert: false };
+    }
+    this.minimapSnapshotBuf.vehicles = this.minimapVehiclesBuf;
+
     this.updateSmartCulling();
     this.entityManager.uploadToGPU(device);
   }
@@ -4230,7 +5633,7 @@ export class DestroyerEngine {
       }
     }
 
-    // 1. Evaluate 6 shared skeleton tracks into jointMatrices (ZERO heap alloc)
+    // 1. Evaluate 6 Remy + 6 Cubic shared skeleton tracks into jointMatrices (ZERO heap alloc)
     let activePunchTime = 0;
     for (let i = 0; i < this.policeOfficers.length; i++) {
       const off = this.policeOfficers[i];
@@ -4238,68 +5641,747 @@ export class DestroyerEngine {
         activePunchTime = Math.max(activePunchTime, 0.45 - off.punchAnimTimer);
       }
     }
+    let activeFighterPunchTime = 0;
+    for (let i = 0; i < this.citizenAgents.length; i++) {
+      const ca = this.citizenAgents[i];
+      if (ca.punchSwingTimer > 0) {
+        activeFighterPunchTime = Math.max(activeFighterPunchTime, 0.45 - ca.punchSwingTimer);
+      }
+    }
+    const jm = this.entityManager.jointMatrices;
+    const simT = this.citizenSimTime;
     if (this.citizenHasSkinning && this.citizenJointCount > 0 && this.citizenAnimController.joints.length > 0) {
-      const jm = this.entityManager.jointMatrices;
       const walkName = this.citizenWalkClipName;
       const phoneName = this.citizenPhoneClipName;
       const punchName = this.citizenPunchClipName;
       const jc = this.citizenJointCount;
       const base = this.citizenJointOffset;
-      const simT = this.citizenSimTime;
 
       if (walkName) {
-        this.citizenAnimController.evaluateClipAtTime(walkName, simT, jm, base);
-        this.citizenAnimController.evaluateClipAtTime(walkName, simT + 0.45, jm, base + jc);
-        this.citizenAnimController.evaluateClipAtTime(walkName, simT * 1.22 + 0.2, jm, base + 2 * jc);
-        this.citizenAnimController.evaluateClipAtTime(walkName, simT * 1.45 + 0.1, jm, base + 4 * jc);
+        this.citizenAnimController.evaluateClipAtTime(walkName, simT, jm, base, true);
+        this.citizenAnimController.evaluateClipAtTime(walkName, simT + 0.45, jm, base + jc, true);
+        this.citizenAnimController.evaluateClipAtTime(walkName, simT * 1.45 + 0.2, jm, base + 2 * jc, true);
+        this.citizenAnimController.evaluateClipAtTime(walkName, simT * 1.45 + 0.1, jm, base + 4 * jc, true);
       }
       if (phoneName) {
-        this.citizenAnimController.evaluateClipAtTime(phoneName, simT, jm, base + 3 * jc);
+        this.citizenAnimController.evaluateClipAtTime(phoneName, simT, jm, base + 3 * jc, true);
       }
       if (punchName) {
-        this.citizenAnimController.evaluateClipAtTime(punchName, activePunchTime, jm, base + 5 * jc);
+        const maxPunchT = Math.max(activePunchTime, activeFighterPunchTime);
+        this.citizenAnimController.evaluateClipAtTime(punchName, maxPunchT, jm, base + 5 * jc, false);
+      }
+    }
+    if (this.cubicHasSkinning && this.cubicJointCount > 0 && this.cubicAnimController.joints.length > 0) {
+      const cBase = this.cubicJointOffset;
+      const cJc = this.cubicJointCount;
+      this.cubicAnimController.evaluateClipAtTime('Human_Walk_Cycle', simT, jm, cBase, true);
+      this.cubicAnimController.evaluateClipAtTime('Human_Walk_Cycle', simT + 0.4, jm, cBase + cJc, true);
+      this.cubicAnimController.evaluateClipAtTime('Human_Walk_Cycle', simT * 1.65, jm, cBase + 2 * cJc, true);
+      this.cubicAnimController.evaluateClipAtTime('Cubic_Phone_Call', simT, jm, cBase + 3 * cJc, true);
+      this.cubicAnimController.evaluateClipAtTime('BVH_Punch_Mocap', activeFighterPunchTime, jm, cBase + 4 * cJc, false);
+      this.cubicAnimController.evaluateClipAtTime('BVH_Idle_Mocap', simT, jm, cBase + 5 * cJc, true);
+    }
+
+    // 1b. Gently drift high-altitude 3D sky clouds eastward across expanded mega city (zero alloc)
+    for (let clIdx = 0; clIdx < this.cloudNodes.length; clIdx++) {
+      const cl = this.cloudNodes[clIdx];
+      cl.x += cl.speed * dt;
+      if (cl.x > 410) cl.x = -265;
+      Mat4.fromTRSValues(cl.x, cl.y, cl.z, 0, cl.sinH, 0, cl.cosH, cl.scaleX, cl.scaleY, cl.scaleZ, this.tempCloudMat);
+      this.entityManager.updateEntityMatrixXYZ(cl.entityId, this.tempCloudMat, cl.x, cl.y, cl.z, cl.radius);
+    }
+
+    // 1c. Animate Blazing Fire & Rising Smoke Plumes on Every Wrecked Vehicle (health <= 0, zero alloc)
+    let fireSlotIdx = 0;
+    for (let vIdx = 0; vIdx < this.vehicles.length && fireSlotIdx < this.vehicleFireSlots.length; vIdx++) {
+      const car = this.vehicles[vIdx];
+      if (car.health > 0) continue;
+      const slot = this.vehicleFireSlots[fireSlotIdx++];
+      slot.active = true;
+      const sinR = Math.sin(car.rotationY);
+      const cosR = Math.cos(car.rotationY);
+      const hoodX = car.position[0] + sinR * 0.92;
+      const hoodZ = car.position[2] + cosR * 0.92;
+      const baseY = car.position[1] + 0.88;
+
+      const flickerXZ = 0.85 + Math.sin(elapsedSec * 16.0 + fireSlotIdx * 1.9) * 0.22;
+      const flickerY = 0.92 + Math.cos(elapsedSec * 21.0 + fireSlotIdx * 2.7) * 0.36;
+      const flameYaw = (elapsedSec * 2.4 + fireSlotIdx) * 0.5;
+      Mat4.fromTRSValues(
+        hoodX,
+        baseY,
+        hoodZ,
+        0,
+        Math.sin(flameYaw),
+        0,
+        Math.cos(flameYaw),
+        flickerXZ * 1.35,
+        flickerY * 1.35,
+        flickerXZ * 1.35,
+        this.scratchFireMat
+      );
+      this.entityManager.setEntityVisible(slot.coreEntityId, true);
+      this.entityManager.updateEntityMatrixXYZ(slot.coreEntityId, this.scratchFireMat, hoodX, baseY + 0.4, hoodZ, 2.2);
+
+      const smokePhase = (elapsedSec * 0.52 + fireSlotIdx * 0.29) % 1.0;
+      const smokeY = baseY + 0.65 + smokePhase * 3.8;
+      const smokeScale = 0.85 + smokePhase * 1.75;
+      const driftX = hoodX + Math.sin(elapsedSec * 1.4 + fireSlotIdx) * 0.28 + smokePhase * 0.45;
+      const driftZ = hoodZ + Math.cos(elapsedSec * 1.2 + fireSlotIdx) * 0.22;
+      Mat4.fromTRSValues(driftX, smokeY, driftZ, 0, 0, 0, 1, smokeScale, smokeScale * 0.85, smokeScale, this.scratchFireMat);
+      this.entityManager.setEntityVisible(slot.smokeEntityId, true);
+      this.entityManager.updateEntityMatrixXYZ(slot.smokeEntityId, this.scratchFireMat, driftX, smokeY, driftZ, 3.0);
+    }
+    for (let fs = fireSlotIdx; fs < this.vehicleFireSlots.length; fs++) {
+      const slot = this.vehicleFireSlots[fs];
+      slot.active = false;
+      this.entityManager.setEntityVisible(slot.coreEntityId, false);
+      this.entityManager.setEntityVisible(slot.smokeEntityId, false);
+    }
+
+    // Synchronize AI-control flag & tick 3D Semaphore Traffic Signals (zero alloc)
+    const activeVehIdxSync = this.playerController.activeVehicleIndex;
+    for (let v = 0; v < this.vehicles.length; v++) {
+      this.vehicles[v].isAiControlled = v !== activeVehIdxSync;
+    }
+    this.semaphoreElapsed += dt;
+    for (let sIdx = 0; sIdx < this.semaphoreNodes.length; sIdx++) {
+      const sem = this.semaphoreNodes[sIdx];
+      const cyc = sem.cycleSeconds;
+      const t = ((this.semaphoreElapsed + sem.phaseOffset) % cyc + cyc) % cyc;
+      let ew = 0;
+      let ns = 0;
+      if (t < 6.5) {
+        ew = 2; ns = 0; // EW GREEN
+      } else if (t < 8.5) {
+        ew = 1; ns = 0; // EW YELLOW
+      } else if (t < 9.0) {
+        ew = 0; ns = 0; // ALL RED clearance
+      } else if (t < 15.5) {
+        ew = 0; ns = 2; // NS GREEN
+      } else if (t < 17.5) {
+        ew = 0; ns = 1; // NS YELLOW
+      } else {
+        ew = 0; ns = 0; // ALL RED clearance
+      }
+      if (ew !== sem.ewState || ns !== sem.nsState) {
+        sem.ewState = ew;
+        sem.nsState = ns;
+        this.applySemaphoreNodeVisibility(sem);
       }
     }
 
-    // 2. Update 24 Street Citizens + Paired Mobile Phones (zero alloc)
+    // 1d. Cruise AI Ordinary Traffic Cars Across City Streets (Right-Hand Lanes, Semaphores & Smooth Flow)
+    const activeVehIdxTraffic = this.playerController.activeVehicleIndex;
+    const avesT = DestroyerEngine.PATROL_AVENUES_Z;
+    const streetsT = DestroyerEngine.PATROL_STREETS_X;
+    const candAxesT = DestroyerEngine.PATROL_TURN_AXES;
+    const candDirsT = DestroyerEngine.PATROL_TURN_DIRS;
+    const candLanesT = DestroyerEngine.PATROL_TURN_LANES;
+    for (let tIdx = 0; tIdx < this.trafficCarAgents.length; tIdx++) {
+      const ta = this.trafficCarAgents[tIdx];
+      const car = ta.vehicle;
+      if (ta.turnCooldown > 0) ta.turnCooldown = Math.max(0, ta.turnCooldown - dt);
+      if (ta.stunTimer > 0) ta.stunTimer = Math.max(0, ta.stunTimer - dt);
+
+      // Pause briefly if punched by player or damaged
+      if (car.health < ta.prevHealth) {
+        ta.prevHealth = car.health;
+        ta.stunTimer = Math.max(ta.stunTimer, 1.35);
+      } else if (Math.hypot(car.velX, car.velZ) > 1.8) {
+        ta.stunTimer = Math.max(ta.stunTimer, 0.65);
+      }
+
+      if (ta.vehicleIndex === activeVehIdxTraffic || car.health <= 0 || ta.stunTimer > 0) {
+        if (car.health <= 0) car.speed = 0;
+        continue;
+      }
+
+      car.angularVelY *= Math.max(0, 1.0 - dt * 12.0);
+      if (Math.abs(car.angularVelY) < 0.08) car.angularVelY = 0;
+      car.velX *= Math.max(0, 1.0 - dt * 9.0);
+      car.velZ *= Math.max(0, 1.0 - dt * 9.0);
+
+      let minAvIdx = 0;
+      let minAvDist = Infinity;
+      for (let a = 0; a < avesT.length; a++) {
+        const d = Math.abs(car.position[2] - avesT[a]);
+        if (d < minAvDist) { minAvDist = d; minAvIdx = a; }
+      }
+      let minStIdx = 0;
+      let minStDist = Infinity;
+      for (let s = 0; s < streetsT.length; s++) {
+        const d = Math.abs(car.position[0] - streetsT[s]);
+        if (d < minStDist) { minStDist = d; minStIdx = s; }
+      }
+
+      // Snap laneCoord cleanly onto nearest right-hand lane if drifting off road
+      if (ta.patrolAxis === 'x' && Math.abs(car.position[2] - ta.laneCoord) > 5.2) {
+        if (minAvDist <= minStDist) {
+          ta.laneCoord = this.getRightHandLane(avesT[minAvIdx], 'x', ta.patrolDir);
+        } else {
+          ta.patrolAxis = 'z';
+          ta.laneCoord = this.getRightHandLane(streetsT[minStIdx], 'z', ta.patrolDir);
+        }
+      } else if (ta.patrolAxis === 'z' && Math.abs(car.position[0] - ta.laneCoord) > 5.2) {
+        if (minStDist <= minAvDist) {
+          ta.laneCoord = this.getRightHandLane(streetsT[minStIdx], 'z', ta.patrolDir);
+        } else {
+          ta.patrolAxis = 'x';
+          ta.laneCoord = this.getRightHandLane(avesT[minAvIdx], 'x', ta.patrolDir);
+        }
+      }
+
+      // Decision at intersection entry -> right-hand lane turn (left/right/straight)
+      if (ta.turnCooldown <= 0) {
+        if (ta.patrolAxis === 'x' && minStDist < 3.2 && minAvDist < 5.0) {
+          const ik = minAvIdx * 9 + minStIdx;
+          if (ik !== ta.lastIntersectionKey) {
+            ta.lastIntersectionKey = ik;
+            ta.turnCooldown = 1.6;
+            const stX = streetsT[minStIdx];
+            const avZ = avesT[minAvIdx];
+            let nC = 0;
+            if (ta.patrolDir > 0 ? stX < 284 : stX > -220) {
+              candAxesT[nC] = 'x';
+              candDirsT[nC] = ta.patrolDir;
+              candLanesT[nC] = this.getRightHandLane(avZ, 'x', ta.patrolDir);
+              nC++;
+            }
+            if (avZ > -170) {
+              candAxesT[nC] = 'z';
+              candDirsT[nC] = -1;
+              candLanesT[nC] = this.getRightHandLane(stX, 'z', -1);
+              nC++;
+            }
+            if (avZ < 240) {
+              candAxesT[nC] = 'z';
+              candDirsT[nC] = 1;
+              candLanesT[nC] = this.getRightHandLane(stX, 'z', 1);
+              nC++;
+            }
+            if (nC > 0) {
+              ta.turnSeed = (Math.imul(ta.turnSeed, 1664525) + 1013904223) >>> 0;
+              const pick = (ta.turnSeed >>> 16) % nC;
+              ta.patrolAxis = candAxesT[pick];
+              ta.patrolDir = candDirsT[pick];
+              ta.laneCoord = candLanesT[pick];
+            }
+          }
+        } else if (ta.patrolAxis === 'z' && minAvDist < 3.2 && minStDist < 5.0) {
+          const ik = minAvIdx * 9 + minStIdx;
+          if (ik !== ta.lastIntersectionKey) {
+            ta.lastIntersectionKey = ik;
+            ta.turnCooldown = 1.6;
+            const stX = streetsT[minStIdx];
+            const avZ = avesT[minAvIdx];
+            let nC = 0;
+            if (ta.patrolDir > 0 ? avZ < 240 : avZ > -170) {
+              candAxesT[nC] = 'z';
+              candDirsT[nC] = ta.patrolDir;
+              candLanesT[nC] = this.getRightHandLane(stX, 'z', ta.patrolDir);
+              nC++;
+            }
+            if (stX > -220) {
+              candAxesT[nC] = 'x';
+              candDirsT[nC] = -1;
+              candLanesT[nC] = this.getRightHandLane(avZ, 'x', -1);
+              nC++;
+            }
+            if (stX < 284) {
+              candAxesT[nC] = 'x';
+              candDirsT[nC] = 1;
+              candLanesT[nC] = this.getRightHandLane(avZ, 'x', 1);
+              nC++;
+            }
+            if (nC > 0) {
+              ta.turnSeed = (Math.imul(ta.turnSeed, 1664525) + 1013904223) >>> 0;
+              const pick = (ta.turnSeed >>> 16) % nC;
+              ta.patrolAxis = candAxesT[pick];
+              ta.patrolDir = candDirsT[pick];
+              ta.laneCoord = candLanesT[pick];
+            }
+          }
+        }
+      }
+
+      // Compute desired heading, smooth yaw alignment, semaphore stop-line & platoon hazard speed cap
+      if (ta.patrolAxis === 'x') {
+        if (car.position[0] > 288 && ta.patrolDir > 0) {
+          ta.patrolDir = -1;
+          ta.laneCoord = this.getRightHandLane(avesT[minAvIdx], 'x', -1);
+        } else if (car.position[0] < -224 && ta.patrolDir < 0) {
+          ta.patrolDir = 1;
+          ta.laneCoord = this.getRightHandLane(avesT[minAvIdx], 'x', 1);
+        }
+      } else {
+        if (car.position[2] > 244 && ta.patrolDir > 0) {
+          ta.patrolDir = -1;
+          ta.laneCoord = this.getRightHandLane(streetsT[minStIdx], 'z', -1);
+        } else if (car.position[2] < -174 && ta.patrolDir < 0) {
+          ta.patrolDir = 1;
+          ta.laneCoord = this.getRightHandLane(streetsT[minStIdx], 'z', 1);
+        }
+      }
+
+      const desYaw =
+        ta.patrolAxis === 'x'
+          ? (ta.patrolDir > 0 ? Math.PI * 0.5 : -Math.PI * 0.5)
+          : (ta.patrolDir > 0 ? 0 : Math.PI);
+      let yd = desYaw - car.rotationY;
+      while (yd > Math.PI) yd -= Math.PI * 2;
+      while (yd < -Math.PI) yd += Math.PI * 2;
+      const absYd = Math.abs(yd);
+      const turnRate = car.speed > 1.0 ? 4.8 : 2.6;
+      const mt = turnRate * dt;
+      car.rotationY += absYd <= mt ? yd : Math.sign(yd) * mt;
+
+      // Semaphore & forward platoon/pedestrian/wall speed limit
+      let targetSpeed = ta.speed * (absYd > 0.35 ? 0.58 : 1.0);
+      targetSpeed = Math.min(targetSpeed, this.getSemaphoreSpeedLimit(car.position[0], car.position[2], ta.patrolAxis, ta.patrolDir, ta.speed));
+      const hazardScale = this.getForwardHazardScale(
+        ta.vehicleIndex,
+        car.position[0],
+        car.position[2],
+        car.rotationY,
+        isDriving,
+        playerX,
+        pPos[1],
+        playerZ,
+        car.position[1],
+        true
+      );
+      targetSpeed *= hazardScale;
+
+      // Smooth acceleration / braking inertia
+      const accelStep = targetSpeed < car.speed ? 22.0 * dt : 9.5 * dt;
+      if (Math.abs(targetSpeed - car.speed) <= accelStep) {
+        car.speed = targetSpeed;
+      } else {
+        car.speed += Math.sign(targetSpeed - car.speed) * accelStep;
+      }
+
+      // Track stuck only when trying to drive (not patiently waiting at red light/traffic)
+      if (targetSpeed > 2.5) {
+        ta.stuckTimer += dt;
+        if (ta.stuckTimer >= 1.65) {
+          const disp = Math.hypot(car.position[0] - ta.lastSampleX, car.position[2] - ta.lastSampleZ);
+          ta.lastSampleX = car.position[0];
+          ta.lastSampleZ = car.position[2];
+          ta.stuckTimer = 0;
+          if (disp < 1.1 && ta.turnCooldown <= 0) {
+            ta.turnCooldown = 1.5;
+            ta.patrolDir = (ta.patrolDir === 1 ? -1 : 1) as 1 | -1;
+            const rc = ta.patrolAxis === 'x' ? avesT[minAvIdx] : streetsT[minStIdx];
+            ta.laneCoord = this.getRightHandLane(rc, ta.patrolAxis, ta.patrolDir);
+          }
+        }
+      } else {
+        ta.stuckTimer = 0;
+        ta.lastSampleX = car.position[0];
+        ta.lastSampleZ = car.position[2];
+      }
+
+      if (car.speed <= 0.05) {
+        car.speed = 0;
+        continue;
+      }
+
+      if (ta.patrolAxis === 'x') {
+        car.position[2] += (ta.laneCoord - car.position[2]) * Math.min(1.0, dt * 3.2);
+      } else {
+        car.position[0] += (ta.laneCoord - car.position[0]) * Math.min(1.0, dt * 3.2);
+      }
+      const moveVx = Math.sin(car.rotationY) * car.speed;
+      const moveVz = Math.cos(car.rotationY) * car.speed;
+      const res = this.physics.resolveVehicleMovement(
+        car.position[0],
+        car.position[1],
+        car.position[2],
+        moveVx * dt,
+        moveVz * dt,
+        car.rotationY,
+        car.colliderId,
+        car.speed,
+        car
+      );
+      car.position[0] = Math.max(-260, Math.min(420, res.x));
+      car.position[1] = car.position[1] + (res.y - car.position[1]) * Math.min(1.0, dt * 16.0);
+      car.position[2] = Math.max(-268, Math.min(275, res.z));
+      if (res.collided && ta.turnCooldown <= 0) {
+        ta.turnCooldown = 1.5;
+        ta.patrolDir = (ta.patrolDir === 1 ? -1 : 1) as 1 | -1;
+        const rc = ta.patrolAxis === 'x' ? avesT[minAvIdx] : streetsT[minStIdx];
+        ta.laneCoord = this.getRightHandLane(rc, ta.patrolAxis, ta.patrolDir);
+      }
+      this.physics.updateVehicleCollider(car.colliderId, car.position[0], car.position[1], car.position[2], car.rotationY);
+      const qcx = Math.cos(car.tiltX * 0.5), qsx = Math.sin(car.tiltX * 0.5);
+      const qcy = Math.cos(car.rotationY * 0.5), qsy = Math.sin(car.rotationY * 0.5);
+      const qcz = Math.cos(car.tiltZ * 0.5), qsz = Math.sin(car.tiltZ * 0.5);
+      Mat4.fromTRSValues(
+        car.position[0], car.position[1], car.position[2],
+        qcy * qsx * qcz + qsy * qcx * qsz,
+        qsy * qcx * qcz - qcy * qsx * qsz,
+        qcy * qcx * qsz - qsy * qsx * qcz,
+        qcy * qcx * qcz + qsy * qsx * qsz,
+        1, 1, 1,
+        this.tempPropMat
+      );
+      for (let eIdx = 0; eIdx < car.entityIds.length; eIdx++) {
+        this.entityManager.updateEntityMatrixXYZ(car.entityIds[eIdx], this.tempPropMat, car.position[0], car.position[1], car.position[2], 3.2);
+      }
+    }
+
+    // 2. Check Vehicle-to-Human Collisions (ANY moving car hits street citizens & beat cops -> full Ragdoll Launch!)
+    const activeVehIdxNow = this.playerController.activeVehicleIndex;
+    for (let vIdx = 0; vIdx < this.vehicles.length; vIdx++) {
+      const car = this.vehicles[vIdx];
+      const sinC = Math.sin(car.rotationY);
+      const cosC = Math.cos(car.rotationY);
+      const carVx = sinC * car.speed + car.velX;
+      const carVz = cosC * car.speed + car.velZ;
+      const carSpeed = Math.hypot(carVx, carVz);
+      if (carSpeed < 1.8) continue;
+
+      const cx = car.position[0];
+      const cy = car.position[1];
+      const cz = car.position[2];
+      const dirX = carVx / carSpeed;
+      const dirZ = carVz / carSpeed;
+      const isPlayerCar = vIdx === activeVehIdxNow;
+
+      // Test against all street citizens
+      for (let i = 0; i < this.citizenAgents.length; i++) {
+        const c = this.citizenAgents[i];
+        if (c.ragdollHitCooldown > 0) continue;
+        const hx = c.ragdollActive ? c.ragdollComX : c.x;
+        const hz = c.ragdollActive ? c.ragdollComZ : c.z;
+        const hy = c.ragdollActive ? c.ragdollComY : 0.85;
+        const dx = hx - cx;
+        const dz = hz - cz;
+        if (dx * dx + dz * dz > 12.25) continue;
+        if (Math.abs(hy - cy) > 2.0) continue;
+
+        const localX = dx * cosC - dz * sinC;
+        const localZ = dx * sinC + dz * cosC;
+        if (Math.abs(localX) < 1.38 && Math.abs(localZ) < 2.55) {
+          const latSign = localX >= 0 ? 1 : -1;
+          const sideImpulse = 1.8 + carSpeed * 0.24;
+          const fwdImpulse = Math.max(6.8, carSpeed * 1.18);
+          const upImpulse = Math.min(11.8, 3.8 + carSpeed * 0.38);
+          const impX = dirX * fwdImpulse + cosC * latSign * sideImpulse;
+          const impZ = dirZ * fwdImpulse - sinC * latSign * sideImpulse;
+          const spinRoll = latSign * (2.5 + carSpeed * 0.25);
+
+          car.tiltX = -dirZ * Math.min(0.08, carSpeed * 0.004);
+          car.tiltZ = dirX * Math.min(0.08, carSpeed * 0.004);
+          this.launchCitizenRagdoll(
+            i,
+            impX,
+            upImpulse,
+            impZ,
+            spinRoll,
+            5.8,
+            isPlayerCar || carSpeed > 7.5 ? `${c.name} (Hit & Run 911!)` : undefined,
+            true
+          );
+        }
+      }
+
+      // Test against active police officers (exclude escort officer during arrest transport!)
+      if (carSpeed >= (isPlayerCar ? 3.2 : 7.5)) {
+        for (let i = 0; i < this.policeOfficers.length; i++) {
+          const off = this.policeOfficers[i];
+          if (!off.activeInScene || off.ragdollHitCooldown > 0) continue;
+          if (custodyLocked && i === this.custodyOfficerIdx) continue;
+          const hx = off.ragdollActive ? off.ragdollComX : off.x;
+          const hz = off.ragdollActive ? off.ragdollComZ : off.z;
+          const hy = off.ragdollActive ? off.ragdollComY : off.y + 0.85;
+          const dx = hx - cx;
+          const dz = hz - cz;
+          if (dx * dx + dz * dz > 12.25) continue;
+          if (Math.abs(hy - cy) > 2.0) continue;
+
+          const localX = dx * cosC - dz * sinC;
+          const localZ = dx * sinC + dz * cosC;
+          if (Math.abs(localX) < 1.38 && Math.abs(localZ) < 2.55) {
+            const latSign = localX >= 0 ? 1 : -1;
+            const impX = dirX * Math.max(7.2, carSpeed * 1.12) + cosC * latSign * 2.2;
+            const impZ = dirZ * Math.max(7.2, carSpeed * 1.12) - sinC * latSign * 2.2;
+            const upImpulse = Math.min(11.0, 3.6 + carSpeed * 0.34);
+            this.launchOfficerRagdoll(i, impX, upImpulse, impZ, latSign * 3.8, 4.6);
+            if (isPlayerCar) {
+              this.onBigCrimeCommitted(hx, 0, hz, `${off.name} (Vehicle Assault!)`);
+            }
+          }
+        }
+      }
+
+      // Test against Stadium Footballers if vehicle enters Metro Arena Pitch (fast recovery so they keep playing football!)
+      if (cx > 296 && cx < 406 && cz > 8 && cz < 130 && this.stadiumPlayers.length > 0) {
+        for (let i = 0; i < this.stadiumPlayers.length; i++) {
+          const sp = this.stadiumPlayers[i];
+          if (sp.ragdollHitCooldown > 0) continue;
+          const hx = sp.ragdollActive ? sp.ragdollComX : sp.x;
+          const hz = sp.ragdollActive ? sp.ragdollComZ : sp.z;
+          const hy = sp.ragdollActive ? sp.ragdollComY : 0.85;
+          const dx = hx - cx;
+          const dz = hz - cz;
+          if (dx * dx + dz * dz > 12.25 || Math.abs(hy - cy) > 2.2) continue;
+          const localX = dx * cosC - dz * sinC;
+          const localZ = dx * sinC + dz * cosC;
+          if (Math.abs(localX) < 1.38 && Math.abs(localZ) < 2.55) {
+            const latSign = localX >= 0 ? 1 : -1;
+            if (carSpeed < 3.2 && !sp.ragdollActive) {
+              // Gentle nudge: step aside and keep playing immediately
+              sp.x += (cosC * latSign * 0.45 + dirX * 0.3);
+              sp.z += (-sinC * latSign * 0.45 + dirZ * 0.3);
+            } else {
+              const sideImpulse = 1.8 + carSpeed * 0.22;
+              const fwdImpulse = Math.max(6.2, carSpeed * 0.95);
+              const upImpulse = Math.min(8.2, 2.8 + carSpeed * 0.28);
+              const impX = dirX * fwdImpulse + cosC * latSign * sideImpulse;
+              const impZ = dirZ * fwdImpulse - sinC * latSign * sideImpulse;
+              car.tiltX = -dirZ * Math.min(0.08, carSpeed * 0.004);
+              car.tiltZ = dirX * Math.min(0.08, carSpeed * 0.004);
+              this.launchStadiumPlayerRagdoll(i, impX, upImpulse, impZ, latSign * (2.4 + carSpeed * 0.20), 1.15);
+            }
+          }
+        }
+      }
+    }
+
+    // 2a. Pedestrians scatter & run away when a player vehicle speeds close by or rams vehicles/props nearby
+    if (isDriving && activeVehIdxNow >= 0 && this.vehicles[activeVehIdxNow]) {
+      const pCar = this.vehicles[activeVehIdxNow];
+      const pCarSpd = Math.hypot(
+        Math.sin(pCar.rotationY) * pCar.speed + pCar.velX,
+        Math.cos(pCar.rotationY) * pCar.speed + pCar.velZ
+      );
+      if (pCarSpd >= 5.5 || pCar.impactCooldown > 0.15) {
+        const panicRadius = pCar.impactCooldown > 0.15 ? 30.0 : pCarSpd >= 11.0 ? 22.0 : 14.0;
+        const panicSq = panicRadius * panicRadius;
+        const pCarX = pCar.position[0];
+        const pCarZ = pCar.position[2];
+        for (let i = 0; i < this.citizenAgents.length; i++) {
+          const c = this.citizenAgents[i];
+          if (c.ragdollActive) continue;
+          const dx = c.x - pCarX;
+          const dz = c.z - pCarZ;
+          if (dx * dx + dz * dz <= panicSq) {
+            c.aggroTimer = 0;
+            c.phoneCallTimer = 0;
+            c.fleeTimer = Math.max(c.fleeTimer, 6.5);
+          }
+        }
+      }
+    }
+
+    // 2b. Update 30 Street Citizens (Remy + Cubic Custom, Unique Props, Contact Walk-Interrupt Push, & FLEE / FIGHTER / CALLER AI)
     for (let i = 0; i < this.citizenAgents.length; i++) {
       const c = this.citizenAgents[i];
-      if (c.stumbleTimer > 0) {
-        c.stumbleTimer = Math.max(0, c.stumbleTimer - dt);
-      }
-      if (c.phoneCallTimer > 0) {
-        c.phoneCallTimer = Math.max(0, c.phoneCallTimer - dt);
-      }
+      if (c.ragdollHitCooldown > 0) c.ragdollHitCooldown = Math.max(0, c.ragdollHitCooldown - dt);
+      if (c.stumbleTimer > 0) c.stumbleTimer = Math.max(0, c.stumbleTimer - dt);
+      if (c.animPauseTimer > 0) c.animPauseTimer = Math.max(0, c.animPauseTimer - dt);
+      if (c.phoneCallTimer > 0) c.phoneCallTimer = Math.max(0, c.phoneCallTimer - dt);
+      if (c.fleeTimer > 0) c.fleeTimer = Math.max(0, c.fleeTimer - dt);
+      if (c.aggroTimer > 0) c.aggroTimer = Math.max(0, c.aggroTimer - dt);
+      if (c.punchSwingTimer > 0) c.punchSwingTimer = Math.max(0, c.punchSwingTimer - dt);
+      if (c.attackCooldown > 0) c.attackCooldown = Math.max(0, c.attackCooldown - dt);
 
-      const isCalling = c.phoneCallTimer > 0;
-      if (c.stumbleTimer <= 0 && !isCalling) {
-        if (c.axis === 'x') {
-          c.x += c.dir * c.walkSpeed * dt;
-          if (c.x > c.maxBound) { c.x = c.maxBound; c.dir = -1; }
-          else if (c.x < c.minBound) { c.x = c.minBound; c.dir = 1; }
-          c.rotY = c.dir > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
-        } else {
-          c.z += c.dir * c.walkSpeed * dt;
-          if (c.z > c.maxBound) { c.z = c.maxBound; c.dir = -1; }
-          else if (c.z < c.minBound) { c.z = c.minBound; c.dir = 1; }
-          c.rotY = c.dir > 0 ? 0 : Math.PI;
+      if (c.ragdollActive) {
+        this.stepAndRenderRagdoll(dt, c, i * 0.37);
+        c.punchTarget.position[0] = c.ragdollComX;
+        c.punchTarget.position[1] = Math.max(0, c.ragdollComY - 0.85);
+        c.punchTarget.position[2] = c.ragdollComZ;
+        if (c.ragdollTimer <= 0 && Math.hypot(c.ragdollVx, c.ragdollVz) < 0.35 && c.ragdollVy === 0) {
+          c.ragdollActive = false;
+          c.usingRagdollTrack = false;
+          c.x = c.ragdollComX;
+          c.z = c.ragdollComZ;
+          c.ragdollPitch = 0;
+          c.ragdollRoll = 0;
+          c.punchTarget.position[1] = 0;
+          const recoverOffset =
+            c.fleeTimer > 0 ? c.fastWalkTrackOffset : c.phoneCallTimer > 0 ? c.phoneTrackOffset : c.walkTrackOffset;
+          c.usingPhoneTrack = c.fleeTimer <= 0 && c.phoneCallTimer > 0;
+          c.usingPunchTrack = false;
+          c.usingIdleTrack = false;
+          for (let p = 0; p < c.entityIds.length; p++) {
+            this.entityManager.setEntityAnimOffset(c.entityIds[p], recoverOffset);
+          }
+          if (c.phoneEntityId >= 0) this.entityManager.setEntityVisible(c.phoneEntityId, true);
+          if (c.propEntityId >= 0) this.entityManager.setEntityVisible(c.propEntityId, true);
         }
-      } else if (isCalling && c.stumbleTimer <= 0) {
-        c.rotY = Math.atan2(playerX - c.x, playerZ - c.z);
+        continue;
       }
 
-      if (isCalling !== c.usingPhoneTrack) {
-        c.usingPhoneTrack = isCalling;
-        const targetOffset = isCalling ? c.phoneTrackOffset : c.walkTrackOffset;
+      // Momentary contact collision: gentle position push + damped slide + walk animation interrupt (NO airborne ragdoll!)
+      if (
+        !isDriving &&
+        !custodyLocked &&
+        !this.isJailed &&
+        this.custodyStage !== 'RELEASE_PAPER' &&
+        Math.abs(pPos[1]) < 1.65
+      ) {
+        const bdx = c.x - playerX;
+        const bdz = c.z - playerZ;
+        const contactR = 0.88 * c.scaleXZ;
+        const distSq = bdx * bdx + bdz * bdz;
+        if (distSq < contactR * contactR) {
+          const dist = Math.sqrt(distSq);
+          const nx = dist > 0.001 ? bdx / dist : Math.sin(this.playerController.rotationY);
+          const nz = dist > 0.001 ? bdz / dist : Math.cos(this.playerController.rotationY);
+          const overlap = contactR - dist + 0.08;
+          c.x += nx * overlap * 0.72;
+          c.z += nz * overlap * 0.72;
+          pPos[0] -= nx * overlap * 0.28;
+          pPos[2] -= nz * overlap * 0.28;
+          const pSpeed = Math.abs(this.playerController.currentSpeed);
+          const bumpPush = Math.max(1.8, Math.min(4.6, 1.8 + pSpeed * 0.34));
+          c.pushVelX = nx * bumpPush;
+          c.pushVelZ = nz * bumpPush;
+          if (c.stumbleTimer <= 0.1) {
+            c.stumbleTimer = 0.55;
+            c.animPauseTimer = 0.42;
+          }
+        }
+      }
+
+      // Apply damped positional slide when bumped by player
+      if (Math.abs(c.pushVelX) > 0.05 || Math.abs(c.pushVelZ) > 0.05) {
+        this.scratchAgentPos[0] = c.x;
+        this.scratchAgentPos[1] = 0;
+        this.scratchAgentPos[2] = c.z;
+        this.scratchAgentDisp[0] = c.pushVelX * dt;
+        this.scratchAgentDisp[1] = 0;
+        this.scratchAgentDisp[2] = c.pushVelZ * dt;
+        const bumpRes = this.physics.updateCharacterPhysics(this.scratchAgentPos, this.scratchAgentDisp, 0.38, 1.75);
+        c.x = Math.max(-260, Math.min(420, bumpRes.newPos[0]));
+        c.z = Math.max(-268, Math.min(275, bumpRes.newPos[2]));
+        const damp = Math.max(0, 1.0 - dt * 6.5);
+        c.pushVelX *= damp;
+        c.pushVelZ *= damp;
+      }
+
+      const isFighting = c.aggroTimer > 0 && !this.isJailed && !custodyLocked;
+      const isFleeing = !isFighting && c.fleeTimer > 0;
+      const isCalling = !isFighting && !isFleeing && c.phoneCallTimer > 0;
+
+      if (c.stumbleTimer <= 0) {
+        if (isFighting) {
+          const fdx = playerX - c.x;
+          const fdz = playerZ - c.z;
+          const distP = Math.hypot(fdx, fdz);
+          c.rotY = Math.atan2(fdx, fdz);
+          if (distP > 1.55 && distP < 42.0) {
+            const step = 5.4 * dt;
+            this.scratchAgentPos[0] = c.x;
+            this.scratchAgentPos[1] = 0;
+            this.scratchAgentPos[2] = c.z;
+            this.scratchAgentDisp[0] = (fdx / distP) * step;
+            this.scratchAgentDisp[1] = 0;
+            this.scratchAgentDisp[2] = (fdz / distP) * step;
+            const res = this.physics.updateCharacterPhysics(this.scratchAgentPos, this.scratchAgentDisp, 0.38, 1.75);
+            c.x = Math.max(-260, Math.min(420, res.newPos[0]));
+            c.z = Math.max(-268, Math.min(275, res.newPos[2]));
+          } else if (distP <= 1.85 && !isDriving && c.attackCooldown <= 0 && Math.abs(pPos[1]) < 1.8) {
+            c.attackCooldown = 1.15;
+            c.punchSwingTimer = 0.42;
+            this.playerController.applyPoliceKnockback(fdx, fdz, 3.6);
+            this.playerController.energy = Math.max(0.05, this.playerController.energy - 0.08);
+          } else if (distP >= 42.0) {
+            c.aggroTimer = 0;
+          }
+        } else if (isFleeing) {
+          const adx = c.x - playerX;
+          const adz = c.z - playerZ;
+          const distA = Math.hypot(adx, adz) || 1;
+          const dirFx = adx / distA;
+          const dirFz = adz / distA;
+          const step = 6.8 * dt;
+          this.scratchAgentPos[0] = c.x;
+          this.scratchAgentPos[1] = 0;
+          this.scratchAgentPos[2] = c.z;
+          this.scratchAgentDisp[0] = dirFx * step;
+          this.scratchAgentDisp[1] = 0;
+          this.scratchAgentDisp[2] = dirFz * step;
+          const res = this.physics.updateCharacterPhysics(this.scratchAgentPos, this.scratchAgentDisp, 0.38, 1.75);
+          const moved = Math.hypot(res.newPos[0] - c.x, res.newPos[2] - c.z);
+          if (moved < step * 0.28) {
+            // Slide along building corner instead of running against a facade
+            const side = i % 2 === 0 ? 1 : -1;
+            const tanX = -dirFz * side;
+            const tanZ = dirFx * side;
+            this.scratchAgentPos[0] = c.x;
+            this.scratchAgentPos[1] = 0;
+            this.scratchAgentPos[2] = c.z;
+            this.scratchAgentDisp[0] = tanX * step;
+            this.scratchAgentDisp[1] = 0;
+            this.scratchAgentDisp[2] = tanZ * step;
+            const resTan = this.physics.updateCharacterPhysics(this.scratchAgentPos, this.scratchAgentDisp, 0.38, 1.75);
+            c.x = Math.max(-260, Math.min(420, resTan.newPos[0]));
+            c.z = Math.max(-268, Math.min(275, resTan.newPos[2]));
+            c.rotY = Math.atan2(tanX, tanZ);
+          } else {
+            c.x = Math.max(-260, Math.min(420, res.newPos[0]));
+            c.z = Math.max(-268, Math.min(275, res.newPos[2]));
+            c.rotY = Math.atan2(dirFx, dirFz);
+          }
+          if (distA > 54.0) {
+            c.fleeTimer = Math.min(c.fleeTimer, 0.35);
+          }
+        } else if (isCalling) {
+          c.rotY = Math.atan2(playerX - c.x, playerZ - c.z);
+        } else {
+          if (c.axis === 'x') {
+            c.x += c.dir * c.walkSpeed * dt;
+            if (c.x > c.maxBound) { c.x = c.maxBound; c.dir = -1; }
+            else if (c.x < c.minBound) { c.x = c.minBound; c.dir = 1; }
+            c.rotY = c.dir > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+          } else {
+            c.z += c.dir * c.walkSpeed * dt;
+            if (c.z > c.maxBound) { c.z = c.maxBound; c.dir = -1; }
+            else if (c.z < c.minBound) { c.z = c.minBound; c.dir = 1; }
+            c.rotY = c.dir > 0 ? 0 : Math.PI;
+          }
+        }
+      }
+
+      const wantPauseIdle = c.animPauseTimer > 0;
+      const wantPunch = !wantPauseIdle && c.punchSwingTimer > 0;
+      const wantPhone = !wantPauseIdle && !wantPunch && isCalling;
+      if (
+        wantPauseIdle !== c.usingIdleTrack ||
+        wantPunch !== c.usingPunchTrack ||
+        wantPhone !== c.usingPhoneTrack ||
+        c.usingRagdollTrack ||
+        isFleeing ||
+        isFighting
+      ) {
+        c.usingRagdollTrack = false;
+        c.usingIdleTrack = wantPauseIdle;
+        c.usingPunchTrack = wantPunch;
+        c.usingPhoneTrack = wantPhone;
+        const targetOffset = wantPauseIdle
+          ? c.idleTrackOffset
+          : wantPunch
+          ? c.punchTrackOffset
+          : wantPhone
+          ? c.phoneTrackOffset
+          : isFleeing || isFighting
+          ? c.fastWalkTrackOffset
+          : c.walkTrackOffset;
         for (let p = 0; p < c.entityIds.length; p++) {
           this.entityManager.setEntityAnimOffset(c.entityIds[p], targetOffset);
         }
       }
 
       c.punchTarget.position[0] = c.x;
+      c.punchTarget.position[1] = 0;
       c.punchTarget.position[2] = c.z;
 
-      const wobbleZ = c.stumbleTimer > 0 ? Math.sin(c.stumbleTimer * 18.0) * 0.16 : 0;
+      const wobbleZ = c.stumbleTimer > 0 ? Math.sin(c.stumbleTimer * 18.0) * 0.14 : 0;
       const yawH = c.rotY * 0.5;
       const wobH = wobbleZ * 0.5;
       const yc = Math.cos(yawH), ys = Math.sin(yawH);
@@ -4314,24 +6396,130 @@ export class DestroyerEngine {
         this.entityManager.updateEntityMatrixXYZ(c.entityIds[p], this.tempCitizenMat, c.x, 0.9 * c.scaleY, c.z, 1.9);
       }
 
+      const sinR = Math.sin(c.rotY);
+      const cosR = Math.cos(c.rotY);
       if (c.phoneEntityId >= 0) {
-        const sinR = Math.sin(c.rotY);
-        const cosR = Math.cos(c.rotY);
-        const localX = (isCalling ? -0.22 : -0.27) * c.scaleXZ;
-        const localY = (isCalling ? 1.46 : 0.88) * c.scaleY;
-        const localZ = (isCalling ? 0.14 : 0.08) * c.scaleXZ;
+        this.entityManager.setEntityVisible(c.phoneEntityId, true);
+        const localX = (wantPhone ? -0.22 : -0.27) * c.scaleXZ;
+        const localY = (wantPhone ? 1.46 : 0.88) * c.scaleY;
+        const localZ = (wantPhone ? 0.14 : 0.08) * c.scaleXZ;
         const px = c.x + localX * cosR + localZ * sinR;
         const pz = c.z - localX * sinR + localZ * cosR;
         Mat4.fromTRSValues(px, localY, pz, 0, ys, 0, yc, 1, 1, 1, this.scratchPhoneMat);
         this.entityManager.updateEntityMatrixXYZ(c.phoneEntityId, this.scratchPhoneMat, px, localY, pz, 0.6);
       }
+
+      if (c.propEntityId >= 0) {
+        this.entityManager.setEntityVisible(c.propEntityId, true);
+        let lx = 0;
+        let ly = 1.66;
+        let lz = 0;
+        if (c.propKind === 'backpack') {
+          lx = 0;
+          ly = 1.15;
+          lz = -0.20;
+        } else if (c.propKind === 'briefcase' || c.propKind === 'coffee' || c.propKind === 'wrench') {
+          lx = 0.34;
+          ly = c.propKind === 'briefcase' ? 0.62 : 0.86;
+          lz = c.propKind === 'wrench' ? 0.12 : 0.06;
+        } else if (c.propKind === 'sunglasses') {
+          lx = 0;
+          ly = 1.60;
+          lz = 0.02;
+        } else {
+          // cap, hardhat, headphones sit atop head
+          lx = 0;
+          ly = 1.72;
+          lz = 0.01;
+        }
+        const prx = c.x + (lx * cosR + lz * sinR) * c.scaleXZ;
+        const pry = ly * c.scaleY;
+        const prz = c.z + (-lx * sinR + lz * cosR) * c.scaleXZ;
+        Mat4.fromTRSValues(prx, pry, prz, 0, ys, 0, yc, c.scaleXZ, c.scaleY, c.scaleXZ, this.scratchPropMat);
+        this.entityManager.updateEntityMatrixXYZ(c.propEntityId, this.scratchPropMat, prx, pry, prz, 0.9);
+      }
     }
 
-    // 3. Decay Police Alert Timer if criminal has evaded
-    if (this.policeAlertActive) {
-      this.policeAlertTimer = Math.max(0, this.policeAlertTimer - dt);
+    // 3. Line-of-Sight & Sight-Radius Detection + Crime-Scaled Hiding Timer
+    const activeVeh = this.playerController.activeVehicleIndex;
+    const playerVehColId =
+      activeVeh >= 0 && activeVeh < this.vehicles.length ? this.vehicles[activeVeh].colliderId : '';
+    const targetEyeY = pPos[1] + 1.40;
+
+    if (this.policeAlertActive && !this.isJailed && !custodyLocked) {
+      let spottedNow = false;
+
+      // Active Foot Officers (30m sight radius + unobstructed wall Line-of-Sight)
+      for (let i = 0; i < this.policeOfficers.length; i++) {
+        const off = this.policeOfficers[i];
+        if (!off.activeInScene || off.ragdollActive || off.stumbleTimer > 0) continue;
+        const d = Math.hypot(playerX - off.x, playerZ - off.z);
+        if (
+          d <= DestroyerEngine.POLICE_OFFICER_SIGHT_RADIUS &&
+          Math.abs(pPos[1] - off.y) < 6.0 &&
+          this.physics.hasLineOfSight(off.x, off.y + 1.48, off.z, playerX, targetEyeY, playerZ, playerVehColId)
+        ) {
+          spottedNow = true;
+          break;
+        }
+      }
+
+      // Active Patrol / Dispatched Cruisers (48m sight radius + unobstructed wall Line-of-Sight)
+      for (let i = 0; i < this.policeCarAgents.length; i++) {
+        const pa = this.policeCarAgents[i];
+        const car = pa.vehicle;
+        if (pa.vehicleIndex === activeVeh || car.health <= 0) continue;
+        if (!pa.alwaysPatrol && !pa.dispatched) continue;
+        const d = Math.hypot(playerX - car.position[0], playerZ - car.position[2]);
+        if (
+          d <= DestroyerEngine.POLICE_CAR_SIGHT_RADIUS &&
+          Math.abs(pPos[1] - car.position[1]) < 8.0 &&
+          this.physics.hasLineOfSight(
+            car.position[0],
+            car.position[1] + 1.42,
+            car.position[2],
+            playerX,
+            targetEyeY,
+            playerZ,
+            car.colliderId,
+            playerVehColId
+          )
+        ) {
+          spottedNow = true;
+          if (!pa.dispatched) pa.dispatched = true;
+        }
+      }
+
+      // CCTV Surveillance Cameras (22m sight radius + unobstructed wall/roof Line-of-Sight)
+      if (!spottedNow) {
+        for (let i = 0; i < this.cctvNodes.length; i++) {
+          const cam = this.cctvNodes[i];
+          const d = Math.hypot(playerX - cam.x, playerZ - cam.z);
+          if (
+            d <= DestroyerEngine.CCTV_SIGHT_RADIUS &&
+            pPos[1] < 8.0 &&
+            this.physics.hasLineOfSight(cam.x, cam.y - 0.15, cam.z, playerX, targetEyeY, playerZ, playerVehColId)
+          ) {
+            spottedNow = true;
+            break;
+          }
+        }
+      }
+
+      this.policeSpotted = spottedNow;
+      if (spottedNow) {
+        this.lastKnownPlayerX = playerX;
+        this.lastKnownPlayerY = pPos[1];
+        this.lastKnownPlayerZ = playerZ;
+      } else {
+        // Countdown only ticks while player stays undetected out of sight / hidden inside a house!
+        this.policeAlertTimer = Math.max(0, this.policeAlertTimer - dt);
+      }
+
       if (this.policeAlertTimer <= 0) {
         this.policeAlertActive = false;
+        this.policeSpotted = false;
+        this.policeHideTotalSeconds = 0;
         this.bigCrimeActive = false;
         this.policeWantedLevel = 0;
         this.policeDispatchCount = 0;
@@ -4346,6 +6534,8 @@ export class DestroyerEngine {
           off.cuffWindupTimer = 0;
           if (off.isCruiserUnit && i !== this.custodyOfficerIdx) {
             off.activeInScene = false;
+            off.ragdollActive = false;
+            off.usingRagdollTrack = false;
             off.y = -50;
             off.punchTarget.position[1] = -50;
             for (let p = 0; p < off.entityIds.length; p++) {
@@ -4358,12 +6548,26 @@ export class DestroyerEngine {
           pa.dispatched = false;
           pa.deployedThisAlert = false;
           pa.blockedTimer = 0;
+          pa.evadeTimer = 0;
+          pa.patrolTurnCooldown = 0;
+          pa.loopWindowTimer = 0;
+          pa.loopCumYaw = 0;
+          pa.loopEscapeTimer = 0;
+          pa.forceDirectTarget = false;
+          pa.loopSampleX = pa.vehicle.position[0];
+          pa.loopSampleZ = pa.vehicle.position[2];
+          pa.lastTrackYaw = pa.vehicle.rotationY;
           if (!pa.alwaysPatrol && pa.vehicle.health > 0 && pa.vehicleIndex !== this.playerController.activeVehicleIndex) {
             pa.vehicle.position[0] = pa.homeX;
             pa.vehicle.position[1] = pa.homeY;
             pa.vehicle.position[2] = pa.homeZ;
             pa.vehicle.rotationY = pa.homeRotY;
             pa.vehicle.speed = 0;
+            pa.vehicle.velX = 0;
+            pa.vehicle.velZ = 0;
+            pa.vehicle.angularVelY = 0;
+            pa.vehicle.tiltX = 0;
+            pa.vehicle.tiltZ = 0;
             this.physics.updateVehicleCollider(pa.vehicle.colliderId, pa.homeX, pa.homeY, pa.homeZ, pa.homeRotY);
             const hy = pa.homeRotY * 0.5;
             Mat4.fromTRSValues(pa.homeX, pa.homeY, pa.homeZ, 0, Math.sin(hy), 0, Math.cos(hy), 1, 1, 1, this.tempPropMat);
@@ -4373,58 +6577,127 @@ export class DestroyerEngine {
           }
         }
       }
-    } else if (this.custodyStage === 'SLOWED' && this.playerController.arrestSlowdownTimer <= 0) {
-      this.custodyStage = 'NONE';
+    } else {
+      this.policeSpotted = false;
+      if (this.custodyStage === 'SLOWED' && this.playerController.arrestSlowdownTimer <= 0) {
+        this.custodyStage = 'NONE';
+      }
     }
 
-    // 4. Update Police Officers On Foot: FIRST PUNCH slows player down, second close catch triggers continuous escort & cruiser transport!
-    const officerSpeed = this.playerController.walkSpeedForward;
+    // 4. Update Police Officers On Foot: Fair chase speed + sight radius/LoS + crisp instant cuff catch!
+    const baseOfficerSpeed = 7.4;
+    const pursueX = this.policeSpotted ? playerX : this.lastKnownPlayerX;
+    const pursueZ = this.policeSpotted ? playerZ : this.lastKnownPlayerZ;
     for (let i = 0; i < this.policeOfficers.length; i++) {
       const off = this.policeOfficers[i];
       if (!off.activeInScene) continue;
+      if (off.ragdollHitCooldown > 0) off.ragdollHitCooldown = Math.max(0, off.ragdollHitCooldown - dt);
       if (off.stumbleTimer > 0) off.stumbleTimer = Math.max(0, off.stumbleTimer - dt);
       if (off.kickCooldown > 0) off.kickCooldown = Math.max(0, off.kickCooldown - dt);
       if (off.cuffWindupTimer > 0) off.cuffWindupTimer = Math.max(0, off.cuffWindupTimer - dt);
       if (off.punchAnimTimer > 0) off.punchAnimTimer = Math.max(0, off.punchAnimTimer - dt);
 
       const isCustodyEscortOfficer = custodyLocked && i === this.custodyOfficerIdx;
+      if (!isCustodyEscortOfficer && off.ragdollActive) {
+        this.stepAndRenderRagdoll(dt, off, i * 0.43);
+        off.punchTarget.position[0] = off.ragdollComX;
+        off.punchTarget.position[1] = Math.max(0, off.ragdollComY - 0.85);
+        off.punchTarget.position[2] = off.ragdollComZ;
+        if (off.ragdollTimer <= 0 && Math.hypot(off.ragdollVx, off.ragdollVz) < 0.35 && off.ragdollVy === 0) {
+          off.ragdollActive = false;
+          off.usingRagdollTrack = false;
+          off.x = off.ragdollComX;
+          off.y = Math.max(0, off.ragdollComY - 0.88 * off.scaleY);
+          off.z = off.ragdollComZ;
+          off.ragdollPitch = 0;
+          off.ragdollRoll = 0;
+          for (let p = 0; p < off.entityIds.length; p++) {
+            this.entityManager.setEntityAnimOffset(off.entityIds[p], off.trackOffset);
+          }
+        }
+        continue;
+      }
+
       if (!isCustodyEscortOfficer && off.stumbleTimer <= 0) {
         if ((this.policeAlertActive || off.isCruiserUnit) && !this.isJailed && !custodyLocked && this.custodyStage !== 'RELEASE_PAPER') {
-          const dx = playerX - off.x;
-          const dz = playerZ - off.z;
-          const dist = Math.hypot(dx, dz);
-          off.rotY = Math.atan2(dx, dz);
+          const dxP = playerX - off.x;
+          const dzP = playerZ - off.z;
+          const distPlayer = Math.hypot(dxP, dzP);
+          const offCanSeePlayer =
+            distPlayer <= DestroyerEngine.POLICE_OFFICER_SIGHT_RADIUS &&
+            Math.abs(pPos[1] - off.y) < 6.0 &&
+            this.physics.hasLineOfSight(off.x, off.y + 1.48, off.z, playerX, targetEyeY, playerZ, playerVehColId);
 
-          if (dist > 1.25 && dist < 140.0) {
-            const step = officerSpeed * dt;
+          if (offCanSeePlayer) {
+            this.policeSpotted = true;
+            this.lastKnownPlayerX = playerX;
+            this.lastKnownPlayerY = pPos[1];
+            this.lastKnownPlayerZ = playerZ;
+          }
+
+          const targetX = offCanSeePlayer ? playerX : pursueX;
+          const targetZ = offCanSeePlayer ? playerZ : pursueZ;
+          const dxT = targetX - off.x;
+          const dzT = targetZ - off.z;
+          const distT = Math.hypot(dxT, dzT);
+
+          if (distT > (offCanSeePlayer ? 1.15 : 2.4) && distT < 140.0) {
+            off.rotY = Math.atan2(dxT, dzT);
+            const speedNow = offCanSeePlayer && distPlayer < 3.6 ? 8.8 : baseOfficerSpeed;
+            const step = speedNow * dt;
             this.scratchAgentPos[0] = off.x;
             this.scratchAgentPos[1] = off.y;
             this.scratchAgentPos[2] = off.z;
-            this.scratchAgentDisp[0] = (dx / dist) * step;
+            this.scratchAgentDisp[0] = (dxT / distT) * step;
             this.scratchAgentDisp[1] = 0;
-            this.scratchAgentDisp[2] = (dz / dist) * step;
+            this.scratchAgentDisp[2] = (dzT / distT) * step;
             const res = this.physics.updateCharacterPhysics(this.scratchAgentPos, this.scratchAgentDisp, 0.4, 1.8);
             off.x = res.newPos[0];
             off.y = Math.max(0, res.newPos[1]);
             off.z = res.newPos[2];
+          } else if (!offCanSeePlayer && distT <= 2.4) {
+            // Reached last-known 911 spot while criminal is hidden: scan street without x-ray tracking!
+            off.rotY += 1.4 * dt;
           }
 
-          // First punch slows suspect down; follow-up catch puts handcuffs on & walks player to waiting cruiser!
-          if (!isDriving && dist <= 1.95) {
-            if (!off.firstPunchLanded) {
+          // Instant tactical catch: crisp 140ms grab punch with zero far knockback -> immediate custody escort!
+          if (!isDriving && distPlayer <= 2.25 && (offCanSeePlayer || distPlayer <= 1.85)) {
+            off.rotY = Math.atan2(dxP, dzP);
+            if (this.custodyStage === 'SLOWED' && off.cuffWindupTimer <= 0) {
+              off.punchAnimTimer = 0.35;
+              this.startVisualArrestSequence(`${off.name} Street Takedown`, i);
+            } else if (!off.firstPunchLanded) {
               off.firstPunchLanded = true;
-              off.punchAnimTimer = 0.45;
-              off.cuffWindupTimer = 0.72;
-              off.kickCooldown = 0.72;
-              this.playerController.applyPoliceSlowdown(4.0);
-              this.playerController.applyPoliceKnockback(dx, dz, 5.5);
+              off.punchAnimTimer = 0.24;
+              off.cuffWindupTimer = 0.14;
+              off.kickCooldown = 0.24;
+              this.playerController.applyPoliceSlowdown(3.5);
+              this.playerController.currentSpeed = 0;
+              this.playerController.applyPoliceKnockback(dxP, dzP, 0.75);
               this.custodyStage = 'SLOWED';
-            } else if (off.cuffWindupTimer <= 0 && dist <= 2.45) {
-              off.punchAnimTimer = 0.42;
+            } else if (off.cuffWindupTimer <= 0 && distPlayer <= 2.75) {
+              off.punchAnimTimer = 0.35;
               this.startVisualArrestSequence(`${off.name} Street Takedown`, i);
             }
           }
         } else if (!off.isCruiserUnit) {
+          // Physical body contact separation with calm station/street officers
+          if (!isDriving && !custodyLocked && !this.isJailed && Math.abs(pPos[1] - off.y) < 1.65) {
+            const bdx = off.x - playerX;
+            const bdz = off.z - playerZ;
+            const distSq = bdx * bdx + bdz * bdz;
+            const contactR = 0.84;
+            if (distSq < contactR * contactR) {
+              const d = Math.sqrt(distSq);
+              const nx = d > 0.001 ? bdx / d : 1;
+              const nz = d > 0.001 ? bdz / d : 0;
+              const push = contactR - d + 0.08;
+              off.x += nx * push * 0.5;
+              off.z += nz * push * 0.5;
+              pPos[0] -= nx * push * 0.5;
+              pPos[2] -= nz * push * 0.5;
+            }
+          }
           const calmSpeed = 1.45;
           if (off.patrolAxis === 'x') {
             off.x += off.patrolDir * calmSpeed * dt;
@@ -4441,7 +6714,8 @@ export class DestroyerEngine {
       }
 
       const wantPunchTrack = off.punchAnimTimer > 0;
-      if (wantPunchTrack !== off.usingPunchTrack) {
+      if (wantPunchTrack !== off.usingPunchTrack || off.usingRagdollTrack) {
+        off.usingRagdollTrack = false;
         off.usingPunchTrack = wantPunchTrack;
         const targetOff = wantPunchTrack ? off.punchTrackOffset : off.trackOffset;
         for (let p = 0; p < off.entityIds.length; p++) {
@@ -4464,20 +6738,20 @@ export class DestroyerEngine {
       }
     }
 
-    // 5. Update 15 Police Cruisers (Only 2 Patrol N+S Normally; pull up & deploy foot cop instead of instant teleport!)
+    // 5. Update 15 Police Cruisers (Only 2 Patrol N+S Normally; pursue spotted criminal OR investigate last-known 911 spot!)
     this.policeLightbarTimer += dt;
     const redOn = Math.floor(this.policeLightbarTimer * 8.0) % 2 === 0;
-    const activeVeh = this.playerController.activeVehicleIndex;
     let liveNearestDist = Infinity;
     let liveBestSpeed = 19.0;
     let anyBlocked = false;
-    let minBlockedRemaining = 3.2;
+    let minBlockedRemaining = 2.2;
     let activePatrolCounter = 0;
 
     for (let i = 0; i < this.policeCarAgents.length; i++) {
       const pa = this.policeCarAgents[i];
       const car = pa.vehicle;
       if (pa.ramCooldown > 0) pa.ramCooldown = Math.max(0, pa.ramCooldown - dt);
+      if (pa.patrolTurnCooldown > 0) pa.patrolTurnCooldown = Math.max(0, pa.patrolTurnCooldown - dt);
 
       const isCustodyTransportCar = custodyLocked && i === this.custodyCarIdx;
       if (isCustodyTransportCar) {
@@ -4503,12 +6777,17 @@ export class DestroyerEngine {
         continue;
       }
 
+      // Suppress leftover collision spin on active police cruisers so bumps never trigger endless spinning
       if (isActiveDuty) {
         activePatrolCounter++;
+        car.angularVelY *= Math.max(0, 1.0 - dt * 12.0);
+        if (Math.abs(car.angularVelY) < 0.08) car.angularVelY = 0;
+        car.velX *= Math.max(0, 1.0 - dt * 9.0);
+        car.velZ *= Math.max(0, 1.0 - dt * 9.0);
       }
 
       if (pa.dispatched && this.policeAlertActive) {
-        const dToCriminal = Math.hypot(car.position[0] - playerX, car.position[2] - playerZ);
+        const dToCriminal = Math.hypot(car.position[0] - pursueX, car.position[2] - pursueZ);
         if (dToCriminal < liveNearestDist) {
           liveNearestDist = dToCriminal;
           liveBestSpeed = pa.pursuitSpeed;
@@ -4535,14 +6814,15 @@ export class DestroyerEngine {
       if (blockedNow) {
         pa.blockedTimer += dt;
         anyBlocked = true;
-        const rem = Math.max(0, 3.2 - pa.blockedTimer);
+        const rem = Math.max(0, 2.2 - pa.blockedTimer);
         if (rem < minBlockedRemaining) minBlockedRemaining = rem;
         this.playPoliceSirenBeep();
         targetSpeed = 0;
-        if (pa.blockedTimer >= 3.2 && !pa.deployedThisAlert) {
+        if (pa.blockedTimer >= 2.2 && !pa.deployedThisAlert) {
           pa.blockedTimer = 0;
           pa.deployedThisAlert = true;
-          this.onCrimeReported(car.position[0], car.position[1], car.position[2], 'Blocked Police Cruiser');
+          this.onCrimeReported(playerX, pPos[1], playerZ, 'Blocked Police Cruiser');
+          this.policeSpotted = true;
           this.deployOfficersFromCruiser(i, 1);
         }
       } else {
@@ -4552,54 +6832,289 @@ export class DestroyerEngine {
           targetSpeed = 0;
         } else if (pa.evadeTimer > 0) {
           pa.evadeTimer = Math.max(0, pa.evadeTimer - dt);
-          car.rotationY += pa.evadeSign * 1.9 * dt;
-          targetSpeed = -7.5;
+          car.rotationY += pa.evadeSign * 1.35 * dt;
+          targetSpeed = -6.0;
           moveVx = Math.sin(car.rotationY) * targetSpeed;
           moveVz = Math.cos(car.rotationY) * targetSpeed;
-        } else if (this.policeAlertActive && pa.dispatched && !custodyLocked && !this.isJailed) {
-          const dx = playerX - car.position[0];
-          const dz = playerZ - car.position[2];
-          const dist = Math.hypot(dx, dz);
+        } else if (this.policeAlertActive && pa.dispatched && !custodyLocked && !this.isJailed && !pa.deployedThisAlert) {
+          const dxTrack = pursueX - car.position[0];
+          const dzTrack = pursueZ - car.position[2];
+          const distTrack = Math.hypot(dxTrack, dzTrack);
 
-          if (dist > 8.2) {
+          // Path-finding loop detector: sample cumulative rotation & net displacement over 1.6s windows
+          let yawDelta = car.rotationY - pa.lastTrackYaw;
+          while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
+          while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
+          pa.loopCumYaw += Math.abs(yawDelta);
+          pa.lastTrackYaw = car.rotationY;
+          pa.loopWindowTimer += dt;
+
+          if (pa.loopEscapeTimer > 0) {
+            pa.loopEscapeTimer = Math.max(0, pa.loopEscapeTimer - dt);
+          } else if (pa.loopWindowTimer >= 1.6 && distTrack > 7.5) {
+            const netDisp = Math.hypot(car.position[0] - pa.loopSampleX, car.position[2] - pa.loopSampleZ);
+            const cumYaw = pa.loopCumYaw;
+            pa.loopSampleX = car.position[0];
+            pa.loopSampleZ = car.position[2];
+            pa.loopWindowTimer = 0;
+            pa.loopCumYaw = 0;
+            // Detected circular driving or wall stall -> route along clean BFS road-grid hop!
+            if ((cumYaw > 2.4 && netDisp < 7.5) || netDisp < 1.8) {
+              car.angularVelY = 0;
+              car.velX = 0;
+              car.velZ = 0;
+              this.computeRoadNextHop(car.position[0], car.position[2], pursueX, pursueZ);
+              pa.forceDirectTarget = false;
+              pa.loopBreakTargetX = this.scratchHopX;
+              pa.loopBreakTargetZ = this.scratchHopZ;
+              pa.loopEscapeTimer = 1.45;
+              pa.evadeTimer = 0.25;
+            }
+          }
+
+          if (distTrack > 7.2) {
+            // Check direct unobstructed line of sight when reasonably close; otherwise follow 5x7 city road BFS graph
+            let navX = pursueX;
+            let navZ = pursueZ;
+            const losBlocked =
+              distTrack > 22.0 ||
+              this.physics.isPathBlockedByStaticWall(
+                car.position[0],
+                car.position[2],
+                dxTrack / Math.max(0.01, distTrack),
+                dzTrack / Math.max(0.01, distTrack),
+                Math.min(22.0, distTrack - 2.0),
+                1.05,
+                car.position[1]
+              );
+            if (pa.loopEscapeTimer > 0) {
+              navX = pa.loopBreakTargetX;
+              navZ = pa.loopBreakTargetZ;
+            } else if (losBlocked) {
+              this.computeRoadNextHop(car.position[0], car.position[2], pursueX, pursueZ);
+              navX = this.scratchHopX;
+              navZ = this.scratchHopZ;
+            }
+
+            const dx = navX - car.position[0];
+            const dz = navZ - car.position[2];
+            const dist = Math.hypot(dx, dz);
             const desiredYaw = Math.atan2(dx, dz);
             let yawDiff = desiredYaw - car.rotationY;
             while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
             while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-            const maxTurn = 2.6 * dt;
-            car.rotationY += Math.max(-maxTurn, Math.min(maxTurn, yawDiff));
-            targetSpeed = dist > 18.0 ? pa.pursuitSpeed : Math.min(pa.pursuitSpeed, 11.0 + dist * 0.45);
+            const absYaw = Math.abs(yawDiff);
+            const maxTurn = 5.4 * dt;
+            car.rotationY += absYaw <= maxTurn ? yawDiff : Math.sign(yawDiff) * maxTurn;
+            // Slow smoothly on corners and yield to vehicles ahead so Code-3 interceptors don't pile up
+            const alignScale = absYaw > 1.0 ? 0.22 : Math.max(0.32, 1.0 - absYaw / 1.35);
+            const rawSpeed = dist > 18.0 ? pa.pursuitSpeed : Math.min(pa.pursuitSpeed, 9.5 + dist * 0.42);
+            const hazardScale = this.getForwardHazardScale(
+              pa.vehicleIndex,
+              car.position[0],
+              car.position[2],
+              car.rotationY,
+              isDriving,
+              playerX,
+              pPos[1],
+              playerZ,
+              car.position[1],
+              false
+            );
+            targetSpeed = rawSpeed * alignScale * hazardScale;
             moveVx = Math.sin(car.rotationY) * targetSpeed;
             moveVz = Math.cos(car.rotationY) * targetSpeed;
           } else {
-            // Pull up beside suspect -> police officer jumps out of cruiser to chase & arrest on foot!
+            // Pull up beside target spot & deploy foot officer cleanly
             targetSpeed = 0;
-            if (!pa.deployedThisAlert) {
-              if (isDriving && activeVeh >= 0 && Math.abs(this.vehicles[activeVeh].speed) < 6.0) {
-                this.playerController.toggleVehicleEntry();
-              }
-              if (!isDriving || (activeVeh >= 0 && Math.abs(this.vehicles[activeVeh].speed) < 6.0)) {
-                pa.deployedThisAlert = true;
-                this.deployOfficersFromCruiser(i, 1);
-              }
+            pa.loopEscapeTimer = 0;
+            pa.loopWindowTimer = 0;
+            pa.loopCumYaw = 0;
+            if (isDriving && activeVeh >= 0 && Math.abs(this.vehicles[activeVeh].speed) < 6.0 && this.policeSpotted) {
+              this.playerController.toggleVehicleEntry();
+            }
+            if (!this.policeSpotted || !isDriving || (activeVeh >= 0 && Math.abs(this.vehicles[activeVeh].speed) < 6.0)) {
+              pa.deployedThisAlert = true;
+              this.deployOfficersFromCruiser(i, 1);
             }
           }
         } else if (pa.alwaysPatrol) {
-          if (pa.patrolAxis === 'x') {
-            car.position[2] += (pa.laneCoord - car.position[2]) * Math.min(1.0, dt * 2.0);
-            if (car.position[0] > pa.maxCoord) pa.patrolDir = -1;
-            else if (car.position[0] < pa.minCoord) pa.patrolDir = 1;
-            car.rotationY = pa.patrolDir > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
-            targetSpeed = pa.patrolSpeed;
-            moveVx = pa.patrolDir * targetSpeed;
-          } else {
-            car.position[0] += (pa.laneCoord - car.position[0]) * Math.min(1.0, dt * 2.0);
-            if (car.position[2] > pa.maxCoord) pa.patrolDir = -1;
-            else if (car.position[2] < pa.minCoord) pa.patrolDir = 1;
-            car.rotationY = pa.patrolDir > 0 ? 0 : Math.PI;
-            targetSpeed = pa.patrolSpeed;
-            moveVz = pa.patrolDir * targetSpeed;
+          // Big-Radius Full-City Right-Hand Lane Patrol + Semaphore Compliance + Vehicle Yielding
+          const aves = DestroyerEngine.PATROL_AVENUES_Z;
+          const streets = DestroyerEngine.PATROL_STREETS_X;
+          const candAxes = DestroyerEngine.PATROL_TURN_AXES;
+          const candDirs = DestroyerEngine.PATROL_TURN_DIRS;
+          const candLanes = DestroyerEngine.PATROL_TURN_LANES;
+
+          let minAvIdx = 0;
+          let minAvDist = Infinity;
+          for (let a = 0; a < aves.length; a++) {
+            const d = Math.abs(car.position[2] - aves[a]);
+            if (d < minAvDist) { minAvDist = d; minAvIdx = a; }
           }
+          let minStIdx = 0;
+          let minStDist = Infinity;
+          for (let s = 0; s < streets.length; s++) {
+            const d = Math.abs(car.position[0] - streets[s]);
+            if (d < minStDist) { minStDist = d; minStIdx = s; }
+          }
+
+          if (pa.patrolAxis === 'x' && Math.abs(car.position[2] - pa.laneCoord) > 5.2) {
+            if (minAvDist <= minStDist) {
+              pa.laneCoord = this.getRightHandLane(aves[minAvIdx], 'x', pa.patrolDir);
+            } else {
+              pa.patrolAxis = 'z';
+              pa.laneCoord = this.getRightHandLane(streets[minStIdx], 'z', pa.patrolDir);
+            }
+          } else if (pa.patrolAxis === 'z' && Math.abs(car.position[0] - pa.laneCoord) > 5.2) {
+            if (minStDist <= minAvDist) {
+              pa.laneCoord = this.getRightHandLane(streets[minStIdx], 'z', pa.patrolDir);
+            } else {
+              pa.patrolAxis = 'x';
+              pa.laneCoord = this.getRightHandLane(aves[minAvIdx], 'x', pa.patrolDir);
+            }
+          }
+
+          // Check intersection entry -> randomly pick Left, Right, or Straight onto exact right-hand lane
+          if (pa.patrolTurnCooldown <= 0) {
+            if (pa.patrolAxis === 'x' && minStDist < 3.2 && minAvDist < 5.0) {
+              const interKey = minAvIdx * 9 + minStIdx;
+              if (interKey !== pa.lastIntersectionKey) {
+                pa.lastIntersectionKey = interKey;
+                pa.patrolTurnCooldown = 1.65;
+                const stX = streets[minStIdx];
+                const avZ = aves[minAvIdx];
+                let nCand = 0;
+                const canStraight = pa.patrolDir > 0 ? stX < 284 : stX > -220;
+                if (canStraight) {
+                  candAxes[nCand] = 'x';
+                  candDirs[nCand] = pa.patrolDir;
+                  candLanes[nCand] = this.getRightHandLane(avZ, 'x', pa.patrolDir);
+                  nCand++;
+                }
+                if (avZ > -170) {
+                  candAxes[nCand] = 'z';
+                  candDirs[nCand] = -1;
+                  candLanes[nCand] = this.getRightHandLane(stX, 'z', -1);
+                  nCand++;
+                }
+                if (avZ < 240) {
+                  candAxes[nCand] = 'z';
+                  candDirs[nCand] = 1;
+                  candLanes[nCand] = this.getRightHandLane(stX, 'z', 1);
+                  nCand++;
+                }
+                if (nCand > 0) {
+                  pa.patrolTurnSeed = (Math.imul(pa.patrolTurnSeed, 1664525) + 1013904223) >>> 0;
+                  const r = (pa.patrolTurnSeed >>> 16) % 100;
+                  let pick = nCand - 1;
+                  if (canStraight && nCand >= 2) {
+                    if (r < 28) pick = 0;
+                    else pick = 1 + (r % (nCand - 1));
+                  } else {
+                    pick = r % nCand;
+                  }
+                  pa.patrolAxis = candAxes[pick];
+                  pa.patrolDir = candDirs[pick];
+                  pa.laneCoord = candLanes[pick];
+                }
+              }
+            } else if (pa.patrolAxis === 'z' && minAvDist < 3.2 && minStDist < 5.0) {
+              const interKey = minAvIdx * 9 + minStIdx;
+              if (interKey !== pa.lastIntersectionKey) {
+                pa.lastIntersectionKey = interKey;
+                pa.patrolTurnCooldown = 1.65;
+                const stX = streets[minStIdx];
+                const avZ = aves[minAvIdx];
+                let nCand = 0;
+                const canStraight = pa.patrolDir > 0 ? avZ < 240 : avZ > -170;
+                if (canStraight) {
+                  candAxes[nCand] = 'z';
+                  candDirs[nCand] = pa.patrolDir;
+                  candLanes[nCand] = this.getRightHandLane(stX, 'z', pa.patrolDir);
+                  nCand++;
+                }
+                if (stX > -220) {
+                  candAxes[nCand] = 'x';
+                  candDirs[nCand] = -1;
+                  candLanes[nCand] = this.getRightHandLane(avZ, 'x', -1);
+                  nCand++;
+                }
+                if (stX < 284) {
+                  candAxes[nCand] = 'x';
+                  candDirs[nCand] = 1;
+                  candLanes[nCand] = this.getRightHandLane(avZ, 'x', 1);
+                  nCand++;
+                }
+                if (nCand > 0) {
+                  pa.patrolTurnSeed = (Math.imul(pa.patrolTurnSeed, 1664525) + 1013904223) >>> 0;
+                  const r = (pa.patrolTurnSeed >>> 16) % 100;
+                  let pick = nCand - 1;
+                  if (canStraight && nCand >= 2) {
+                    if (r < 28) pick = 0;
+                    else pick = 1 + (r % (nCand - 1));
+                  } else {
+                    pick = r % nCand;
+                  }
+                  pa.patrolAxis = candAxes[pick];
+                  pa.patrolDir = candDirs[pick];
+                  pa.laneCoord = candLanes[pick];
+                }
+              }
+            }
+          }
+
+          if (pa.patrolAxis === 'x') {
+            if (car.position[0] > 288 && pa.patrolDir > 0) {
+              pa.patrolDir = -1;
+              pa.laneCoord = this.getRightHandLane(aves[minAvIdx], 'x', -1);
+            } else if (car.position[0] < -224 && pa.patrolDir < 0) {
+              pa.patrolDir = 1;
+              pa.laneCoord = this.getRightHandLane(aves[minAvIdx], 'x', 1);
+            }
+            car.position[2] += (pa.laneCoord - car.position[2]) * Math.min(1.0, dt * 3.0);
+          } else {
+            if (car.position[2] > 244 && pa.patrolDir > 0) {
+              pa.patrolDir = -1;
+              pa.laneCoord = this.getRightHandLane(streets[minStIdx], 'z', -1);
+            } else if (car.position[2] < -174 && pa.patrolDir < 0) {
+              pa.patrolDir = 1;
+              pa.laneCoord = this.getRightHandLane(streets[minStIdx], 'z', 1);
+            }
+            car.position[0] += (pa.laneCoord - car.position[0]) * Math.min(1.0, dt * 3.0);
+          }
+
+          const desiredYaw =
+            pa.patrolAxis === 'x'
+              ? (pa.patrolDir > 0 ? Math.PI * 0.5 : -Math.PI * 0.5)
+              : (pa.patrolDir > 0 ? 0 : Math.PI);
+          let yawDiff = desiredYaw - car.rotationY;
+          while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+          while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+          const absYawP = Math.abs(yawDiff);
+          const maxTurn = 4.8 * dt;
+          car.rotationY += absYawP <= maxTurn ? yawDiff : Math.sign(yawDiff) * maxTurn;
+
+          let patrolDesired = pa.patrolSpeed * (absYawP > 0.35 ? 0.58 : 1.0);
+          patrolDesired = Math.min(
+            patrolDesired,
+            this.getSemaphoreSpeedLimit(car.position[0], car.position[2], pa.patrolAxis, pa.patrolDir, pa.patrolSpeed)
+          );
+          patrolDesired *= this.getForwardHazardScale(
+            pa.vehicleIndex,
+            car.position[0],
+            car.position[2],
+            car.rotationY,
+            isDriving,
+            playerX,
+            pPos[1],
+            playerZ,
+            car.position[1],
+            true
+          );
+          targetSpeed = patrolDesired;
+          moveVx = Math.sin(car.rotationY) * targetSpeed;
+          moveVz = Math.cos(car.rotationY) * targetSpeed;
         }
       }
 
@@ -4615,17 +7130,42 @@ export class DestroyerEngine {
           targetSpeed,
           car
         );
-        car.position[0] = Math.max(-245, Math.min(260, res.x));
+        car.position[0] = Math.max(-260, Math.min(420, res.x));
         car.position[1] = car.position[1] + (res.y - car.position[1]) * Math.min(1.0, dt * 16.0);
-        car.position[2] = Math.max(-265, Math.min(220, res.z));
+        car.position[2] = Math.max(-268, Math.min(275, res.z));
         if (res.collided) {
-          if (this.policeAlertActive && pa.dispatched) {
-            const dPlayer = Math.hypot(car.position[0] - playerX, car.position[2] - playerZ);
-            if (dPlayer > 5.2) {
-              pa.evadeTimer = 0.75;
+          if (this.policeAlertActive && pa.dispatched && !pa.deployedThisAlert) {
+            const dTrack = Math.hypot(car.position[0] - pursueX, car.position[2] - pursueZ);
+            if (dTrack > 5.5 && pa.loopEscapeTimer <= 0) {
+              this.computeRoadNextHop(car.position[0], car.position[2], pursueX, pursueZ);
+              pa.forceDirectTarget = false;
+              pa.loopBreakTargetX = this.scratchHopX;
+              pa.loopBreakTargetZ = this.scratchHopZ;
+              pa.loopEscapeTimer = 1.25;
+              pa.evadeTimer = 0.28;
+            } else if (dTrack > 5.5) {
+              pa.evadeTimer = 0.30;
             }
-          } else {
+          } else if (pa.patrolTurnCooldown <= 0) {
+            pa.patrolTurnCooldown = 1.4;
             pa.patrolDir = (pa.patrolDir === 1 ? -1 : 1) as 1 | -1;
+            if (pa.patrolAxis === 'x') {
+              let bestA = 0;
+              let bestD = Infinity;
+              for (let a = 0; a < DestroyerEngine.PATROL_AVENUES_Z.length; a++) {
+                const d = Math.abs(car.position[2] - DestroyerEngine.PATROL_AVENUES_Z[a]);
+                if (d < bestD) { bestD = d; bestA = a; }
+              }
+              pa.laneCoord = this.getRightHandLane(DestroyerEngine.PATROL_AVENUES_Z[bestA], 'x', pa.patrolDir);
+            } else {
+              let bestS = 0;
+              let bestD = Infinity;
+              for (let s = 0; s < DestroyerEngine.PATROL_STREETS_X.length; s++) {
+                const d = Math.abs(car.position[0] - DestroyerEngine.PATROL_STREETS_X[s]);
+                if (d < bestD) { bestD = d; bestS = s; }
+              }
+              pa.laneCoord = this.getRightHandLane(DestroyerEngine.PATROL_STREETS_X[bestS], 'z', pa.patrolDir);
+            }
           }
         }
         this.physics.updateVehicleCollider(car.colliderId, car.position[0], car.position[1], car.position[2], car.rotationY);
@@ -4672,6 +7212,250 @@ export class DestroyerEngine {
     }
   }
 
+  private getRightHandLane(roadCenter: number, axis: 'x' | 'z', dir: 1 | -1): number {
+    const off = DestroyerEngine.RIGHT_LANE_OFFSET;
+    return axis === 'x' ? roadCenter + dir * off : roadCenter - dir * off;
+  }
+
+  private applySemaphoreNodeVisibility(sem: {
+    ewRedId: number;
+    ewYellowId: number;
+    ewGreenId: number;
+    nsRedId: number;
+    nsYellowId: number;
+    nsGreenId: number;
+    ewState: number;
+    nsState: number;
+  }): void {
+    if (sem.ewRedId >= 0) this.entityManager.setEntityVisible(sem.ewRedId, sem.ewState === 0);
+    if (sem.ewYellowId >= 0) this.entityManager.setEntityVisible(sem.ewYellowId, sem.ewState === 1);
+    if (sem.ewGreenId >= 0) this.entityManager.setEntityVisible(sem.ewGreenId, sem.ewState === 2);
+    if (sem.nsRedId >= 0) this.entityManager.setEntityVisible(sem.nsRedId, sem.nsState === 0);
+    if (sem.nsYellowId >= 0) this.entityManager.setEntityVisible(sem.nsYellowId, sem.nsState === 1);
+    if (sem.nsGreenId >= 0) this.entityManager.setEntityVisible(sem.nsGreenId, sem.nsState === 2);
+  }
+
+  private getSemaphoreSpeedLimit(
+    x: number,
+    z: number,
+    axis: 'x' | 'z',
+    dir: 1 | -1,
+    baseSpeed: number
+  ): number {
+    if (this.semaphoreNodes.length === 0) return baseSpeed;
+    const aves = DestroyerEngine.PATROL_AVENUES_Z;
+    const streets = DestroyerEngine.PATROL_STREETS_X;
+    let avIdx = -1;
+    let stIdx = -1;
+    let distAhead = Infinity;
+
+    if (axis === 'x') {
+      let bestAvD = 6.6;
+      for (let a = 0; a < aves.length; a++) {
+        const d = Math.abs(z - aves[a]);
+        if (d < bestAvD) { bestAvD = d; avIdx = a; }
+      }
+      if (avIdx < 0) return baseSpeed;
+      for (let s = 0; s < streets.length; s++) {
+        const ahead = (streets[s] - x) * dir;
+        if (ahead >= 7.2 && ahead <= 16.5 && ahead < distAhead) {
+          distAhead = ahead;
+          stIdx = s;
+        }
+      }
+    } else {
+      let bestStD = 6.6;
+      for (let s = 0; s < streets.length; s++) {
+        const d = Math.abs(x - streets[s]);
+        if (d < bestStD) { bestStD = d; stIdx = s; }
+      }
+      if (stIdx < 0) return baseSpeed;
+      for (let a = 0; a < aves.length; a++) {
+        const ahead = (aves[a] - z) * dir;
+        if (ahead >= 7.2 && ahead <= 16.5 && ahead < distAhead) {
+          distAhead = ahead;
+          avIdx = a;
+        }
+      }
+    }
+
+    if (avIdx < 0 || stIdx < 0) return baseSpeed;
+    const semNodeIdx = this.semaphoreGridLookup[avIdx * 9 + stIdx];
+    if (semNodeIdx < 0) return baseSpeed;
+    const sem = this.semaphoreNodes[semNodeIdx];
+    const sigState = axis === 'x' ? sem.ewState : sem.nsState;
+    if (sigState === 2) return baseSpeed; // GREEN
+    const stopGap = distAhead - 8.5;
+    if (stopGap <= 0) return 0;
+    return Math.min(baseSpeed, stopGap * 1.9);
+  }
+
+  private getForwardHazardScale(
+    selfVehIdx: number,
+    x: number,
+    z: number,
+    rotY: number,
+    isDrivingPlayer: boolean,
+    px: number,
+    py: number,
+    pz: number,
+    groundY: number,
+    avoidWalls: boolean
+  ): number {
+    const sYaw = Math.sin(rotY);
+    const cYaw = Math.cos(rotY);
+    let scale = 1.0;
+
+    if (!isDrivingPlayer && Math.abs(py - groundY) < 2.0) {
+      const pdx = px - x;
+      const pdz = pz - z;
+      const pAhead = pdx * sYaw + pdz * cYaw;
+      const pSide = pdx * cYaw - pdz * sYaw;
+      if (pAhead > 1.2 && pAhead < 8.4 && Math.abs(pSide) < 2.05) {
+        const f = Math.max(0, Math.min(1, (pAhead - 4.0) / 4.4));
+        if (f < scale) scale = f;
+      }
+    }
+
+    for (let ov = 0; ov < this.vehicles.length; ov++) {
+      if (ov === selfVehIdx) continue;
+      const otherV = this.vehicles[ov];
+      const vdx = otherV.position[0] - x;
+      const vdz = otherV.position[2] - z;
+      const dSq = vdx * vdx + vdz * vdz;
+      if (dSq > 196.0) continue;
+      const vAhead = vdx * sYaw + vdz * cYaw;
+      const vSide = vdx * cYaw - vdz * sYaw;
+      if (vAhead > 1.8 && vAhead < 13.0 && Math.abs(vSide) < 2.25) {
+        const f = Math.max(0, Math.min(1, (vAhead - 5.4) / 6.5));
+        if (f < scale) scale = f;
+      } else if (vAhead > 3.2 && vAhead < 11.2 && Math.abs(vSide) < 4.6 && Math.abs(otherV.speed) > 2.2) {
+        // Cross-traffic already clearing the intersection ahead
+        const f = Math.max(0.05, Math.min(1, (vAhead - 5.6) / 5.4));
+        if (f < scale) scale = f;
+      }
+    }
+
+    if (avoidWalls && scale > 0.15) {
+      if (this.physics.isPathBlockedByStaticWall(x, z, sYaw, cYaw, 5.2, 1.02, groundY)) {
+        scale = Math.min(scale, 0.15);
+      }
+    }
+    return scale;
+  }
+
+  /**
+   * Zero-alloc shortest-path BFS across the 7x9 City 0 street grid ([-224..288] x [-174..244]).
+   * Computes next right-hand lane waypoint (scratchHopX, scratchHopZ) around buildings & blocks.
+   */
+  private computeRoadNextHop(fromX: number, fromZ: number, toX: number, toZ: number): void {
+    const aves = DestroyerEngine.PATROL_AVENUES_Z;
+    const streets = DestroyerEngine.PATROL_STREETS_X;
+    const numAvs = aves.length;
+    const numSts = streets.length;
+    let startAv = 0;
+    let startSt = 0;
+    let goalAv = 0;
+    let goalSt = 0;
+    let bestStartScore = Infinity;
+    let bestGoalScore = Infinity;
+
+    for (let a = 0; a < numAvs; a++) {
+      for (let s = 0; s < numSts; s++) {
+        const dStart = Math.hypot(streets[s] - fromX, aves[a] - fromZ);
+        if (dStart < bestStartScore) {
+          bestStartScore = dStart;
+          startAv = a;
+          startSt = s;
+        }
+        const dGoal = Math.hypot(streets[s] - toX, aves[a] - toZ);
+        if (dGoal < bestGoalScore) {
+          bestGoalScore = dGoal;
+          goalAv = a;
+          goalSt = s;
+        }
+      }
+    }
+
+    const startNode = startAv * numSts + startSt;
+    const goalNode = goalAv * numSts + goalSt;
+    if (startNode === goalNode) {
+      this.scratchHopX = toX;
+      this.scratchHopZ = toZ;
+      return;
+    }
+
+    const queue = DestroyerEngine.ROAD_BFS_QUEUE;
+    const parent = DestroyerEngine.ROAD_BFS_PARENT;
+    const visited = DestroyerEngine.ROAD_BFS_VISITED;
+    visited.fill(0);
+    parent.fill(-1);
+
+    let head = 0;
+    let tail = 0;
+    queue[tail++] = startNode;
+    visited[startNode] = 1;
+
+    while (head < tail) {
+      const cur = queue[head++];
+      if (cur === goalNode) break;
+      const ca = (cur / numSts) | 0;
+      const cs = cur % numSts;
+
+      if (ca > 0) {
+        const nxt = (ca - 1) * numSts + cs;
+        if (!visited[nxt]) { visited[nxt] = 1; parent[nxt] = cur; queue[tail++] = nxt; }
+      }
+      if (ca < numAvs - 1) {
+        const nxt = (ca + 1) * numSts + cs;
+        if (!visited[nxt]) { visited[nxt] = 1; parent[nxt] = cur; queue[tail++] = nxt; }
+      }
+      if (cs > 0) {
+        const nxt = ca * numSts + (cs - 1);
+        if (!visited[nxt]) { visited[nxt] = 1; parent[nxt] = cur; queue[tail++] = nxt; }
+      }
+      if (cs < numSts - 1) {
+        const nxt = ca * numSts + (cs + 1);
+        if (!visited[nxt]) { visited[nxt] = 1; parent[nxt] = cur; queue[tail++] = nxt; }
+      }
+    }
+
+    let firstHop = goalNode;
+    while (parent[firstHop] !== -1 && parent[firstHop] !== startNode) {
+      firstHop = parent[firstHop];
+    }
+
+    const ha = (firstHop / numSts) | 0;
+    const hs = firstHop % numSts;
+    if (hs !== startSt) {
+      const dir: 1 | -1 = hs > startSt ? 1 : -1;
+      const laneZ = this.getRightHandLane(aves[startAv], 'x', dir);
+      if (Math.abs(fromZ - laneZ) > 6.5) {
+        this.scratchHopX = Math.abs(fromX - streets[startSt]) < 5.0 ? fromX : streets[startSt];
+        this.scratchHopZ = laneZ;
+      } else {
+        this.scratchHopX = streets[hs];
+        this.scratchHopZ = laneZ;
+      }
+      this.scratchHopAxis = 'x';
+      this.scratchHopDir = dir;
+      this.scratchHopLane = laneZ;
+    } else {
+      const dir: 1 | -1 = ha > startAv ? 1 : -1;
+      const laneX = this.getRightHandLane(streets[startSt], 'z', dir);
+      if (Math.abs(fromX - laneX) > 6.5) {
+        this.scratchHopX = laneX;
+        this.scratchHopZ = Math.abs(fromZ - aves[startAv]) < 5.0 ? fromZ : aves[startAv];
+      } else {
+        this.scratchHopX = laneX;
+        this.scratchHopZ = aves[ha];
+      }
+      this.scratchHopAxis = 'z';
+      this.scratchHopDir = dir;
+      this.scratchHopLane = laneX;
+    }
+  }
+
   private enforcePoolAndItemVisibility(): void {
     const hidePlayer = this.playerController.activeVehicleIndex >= 0 || this.custodyStage === 'DRIVING_TO_STATION';
     if (hidePlayer) {
@@ -4700,6 +7484,16 @@ export class DestroyerEngine {
           this.entityManager.setEntityVisible(off.entityIds[p], false);
         }
       }
+    }
+    for (let i = 0; i < this.vehicleFireSlots.length; i++) {
+      const fs = this.vehicleFireSlots[i];
+      if (!fs.active) {
+        if (fs.coreEntityId >= 0) this.entityManager.setEntityVisible(fs.coreEntityId, false);
+        if (fs.smokeEntityId >= 0) this.entityManager.setEntityVisible(fs.smokeEntityId, false);
+      }
+    }
+    for (let i = 0; i < this.semaphoreNodes.length; i++) {
+      this.applySemaphoreNodeVisibility(this.semaphoreNodes[i]);
     }
   }
 
@@ -5277,5 +8071,499 @@ export class DestroyerEngine {
 
   public getPlayerEnergy(): number {
     return this.playerController.energy;
+  }
+
+  private launchStadiumPlayerRagdoll(
+    idx: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    spinBias: number,
+    duration: number
+  ): void {
+    const sp = this.stadiumPlayers[idx];
+    if (!sp) return;
+    if (sp.ragdollSlotIdx < 0 && this.stadiumRagdollPoolOffsets.length > 0) {
+      let chosenSlot = -1;
+      for (let s = 0; s < this.stadiumRagdollPoolOwner.length; s++) {
+        if (this.stadiumRagdollPoolOwner[s] < 0) {
+          chosenSlot = s;
+          break;
+        }
+      }
+      if (chosenSlot < 0) {
+        let bestOwner = -1;
+        let maxAge = -1;
+        for (let s = 0; s < this.stadiumRagdollPoolOwner.length; s++) {
+          const ownIdx = this.stadiumRagdollPoolOwner[s];
+          if (ownIdx >= 0 && this.stadiumPlayers[ownIdx] && this.stadiumPlayers[ownIdx].ragdollAge > maxAge) {
+            maxAge = this.stadiumPlayers[ownIdx].ragdollAge;
+            chosenSlot = s;
+            bestOwner = ownIdx;
+          }
+        }
+        if (bestOwner >= 0 && this.stadiumPlayers[bestOwner]) {
+          const prev = this.stadiumPlayers[bestOwner];
+          prev.ragdollActive = false;
+          prev.usingRagdollTrack = false;
+          prev.ragdollSlotIdx = -1;
+          prev.ragdollJointOffset = -1;
+          prev.x = prev.ragdollComX;
+          prev.z = prev.ragdollComZ;
+          prev.ragdollPitch = 0;
+          prev.ragdollRoll = 0;
+          for (let p = 0; p < prev.entityIds.length; p++) {
+            this.entityManager.setEntityAnimOffset(prev.entityIds[p], prev.walkTrackOffset);
+          }
+        }
+      }
+      if (chosenSlot >= 0) {
+        this.stadiumRagdollPoolOwner[chosenSlot] = idx;
+        sp.ragdollSlotIdx = chosenSlot;
+        sp.ragdollJointOffset = this.stadiumRagdollPoolOffsets[chosenSlot];
+      }
+    }
+
+    if (!sp.ragdollActive) {
+      sp.ragdollComX = sp.x;
+      sp.ragdollComY = 0.88 * sp.scaleY;
+      sp.ragdollComZ = sp.z;
+      sp.ragdollPitch = 0;
+      sp.ragdollRoll = 0;
+      sp.ragdollAge = 0;
+    }
+    sp.ragdollActive = true;
+    sp.ragdollTimer = Math.max(sp.ragdollTimer, duration);
+    sp.ragdollHitCooldown = 0.30;
+    sp.ragdollVx = Math.max(-30, Math.min(30, vx));
+    sp.ragdollVy = Math.max(-4, Math.min(13.5, vy));
+    sp.ragdollVz = Math.max(-30, Math.min(30, vz));
+    const speedH = Math.hypot(vx, vz);
+    if (speedH > 0.25) sp.rotY = Math.atan2(vx, vz);
+    sp.ragdollAngVelX = -(4.8 + speedH * 0.42);
+    sp.ragdollAngVelY = (idx % 2 === 0 ? 1 : -1) * (2.6 + Math.min(5.0, speedH * 0.28));
+    sp.ragdollAngVelZ = spinBias;
+
+    if (sp.ragdollJointOffset >= 0 && !sp.usingRagdollTrack) {
+      sp.usingRagdollTrack = true;
+      for (let p = 0; p < sp.entityIds.length; p++) {
+        this.entityManager.setEntityAnimOffset(sp.entityIds[p], sp.ragdollJointOffset);
+      }
+    }
+  }
+
+  private updateLunaRidesAndStadiumMatch(deltaSec: number, elapsedSec: number): void {
+    const dt = Math.min(deltaSec, 0.05);
+
+    // 1. Animate Starlight Luna Park Rides (Giant Ferris Wheel, Gondolas, Carousel, Sky Drop Tower)
+    const wheelAng = elapsedSec * 0.32;
+    const carouselAng = elapsedSec * 0.85;
+    for (let i = 0; i < this.animatedRideNodes.length; i++) {
+      const rn = this.animatedRideNodes[i];
+      if (rn.tag === 'ferris_wheel') {
+        const halfZ = wheelAng * 0.5;
+        Mat4.fromTRSValues(
+          rn.pivotX, rn.pivotY, rn.pivotZ,
+          0, 0, Math.sin(halfZ), Math.cos(halfZ),
+          1, 1, 1,
+          this.tempRideMat
+        );
+        this.entityManager.updateEntityMatrixXYZ(rn.entityId, this.tempRideMat, rn.pivotX, rn.pivotY, rn.pivotZ, rn.sphereRadius);
+      } else if (rn.tag === 'ferris_gondola') {
+        const theta = rn.phase + wheelAng;
+        const gx = rn.pivotX + Math.cos(theta) * 10.6;
+        const gy = rn.pivotY + Math.sin(theta) * 10.6;
+        const gz = rn.pivotZ;
+        Mat4.fromTRSValues(gx, gy, gz, 0, 0, 0, 1, 1, 1, 1, this.tempRideMat);
+        this.entityManager.updateEntityMatrixXYZ(rn.entityId, this.tempRideMat, gx, gy, gz, rn.sphereRadius);
+      } else if (rn.tag === 'carousel_deck') {
+        const halfY = carouselAng * 0.5;
+        Mat4.fromTRSValues(
+          rn.pivotX, rn.pivotY, rn.pivotZ,
+          0, Math.sin(halfY), 0, Math.cos(halfY),
+          1, 1, 1,
+          this.tempRideMat
+        );
+        this.entityManager.updateEntityMatrixXYZ(rn.entityId, this.tempRideMat, rn.pivotX, rn.pivotY, rn.pivotZ, rn.sphereRadius);
+      } else if (rn.tag === 'drop_tower_car') {
+        const cyc = (elapsedSec + rn.phase) % 14.0;
+        let dy = 1.2;
+        if (cyc < 7.0) {
+          const u = cyc / 7.0;
+          dy = 1.2 + u * 22.3;
+        } else if (cyc < 9.5) {
+          dy = 23.5;
+        } else if (cyc < 10.7) {
+          const u = (cyc - 9.5) / 1.2;
+          dy = 23.5 - u * u * 22.3;
+        } else if (cyc < 11.4) {
+          const u = (cyc - 10.7) / 0.7;
+          dy = 1.2 + Math.abs(Math.sin(u * Math.PI)) * 1.1;
+        }
+        Mat4.fromTRSValues(rn.pivotX, dy, rn.pivotZ, 0, 0, 0, 1, 1, 1, 1, this.tempRideMat);
+        this.entityManager.updateEntityMatrixXYZ(rn.entityId, this.tempRideMat, rn.pivotX, dy + 0.6, rn.pivotZ, rn.sphereRadius);
+      }
+    }
+
+    // 2. Simulate Drive-In Metro Arena Football Match (Soccer Ball + 22 AI Footballers + Car/Player Kicks)
+    const stad = this.stadiumMatchSpec;
+    if (!stad || this.stadiumPlayers.length === 0) return;
+
+    const ball = this.stadiumSoccerBall;
+    if (ball.goalCooldown > 0) {
+      ball.goalCooldown = Math.max(0, ball.goalCooldown - dt);
+      if (ball.goalCooldown === 0) {
+        ball.x = stad.ballStart[0];
+        ball.y = 0.28;
+        ball.z = stad.ballStart[2];
+        ball.vx = 0;
+        ball.vy = 0;
+        ball.vz = 0;
+      }
+    } else {
+      ball.vy -= 18.0 * dt;
+      ball.x += ball.vx * dt;
+      ball.y += ball.vy * dt;
+      ball.z += ball.vz * dt;
+      if (ball.y <= 0.28) {
+        ball.y = 0.28;
+        if (ball.vy < -1.4) {
+          ball.vy = -ball.vy * 0.48;
+        } else {
+          ball.vy = 0;
+        }
+        const damp = Math.max(0, 1.0 - dt * 1.75);
+        ball.vx *= damp;
+        ball.vz *= damp;
+      } else {
+        const airDamp = Math.max(0, 1.0 - dt * 0.22);
+        ball.vx *= airDamp;
+        ball.vz *= airDamp;
+      }
+
+      const cx = stad.center[0];
+      const cz = stad.center[2];
+      const minX = cx - stad.halfW;
+      const maxX = cx + stad.halfW;
+      if (ball.x < minX) {
+        ball.x = minX;
+        ball.vx = Math.abs(ball.vx) * 0.72;
+      } else if (ball.x > maxX) {
+        ball.x = maxX;
+        ball.vx = -Math.abs(ball.vx) * 0.72;
+      }
+
+      const inGoalMouth = Math.abs(ball.x - cx) <= stad.goalHalfW;
+      if (ball.z <= stad.northGoalZ) {
+        if (inGoalMouth) {
+          ball.awayScore++;
+          ball.goalCooldown = 1.6;
+          ball.vx *= 0.2;
+          ball.vz *= 0.2;
+        } else {
+          ball.z = stad.northGoalZ;
+          ball.vz = Math.abs(ball.vz) * 0.72;
+        }
+      } else if (ball.z >= stad.southGoalZ) {
+        if (inGoalMouth) {
+          ball.homeScore++;
+          ball.goalCooldown = 1.6;
+          ball.vx *= 0.2;
+          ball.vz *= 0.2;
+        } else {
+          ball.z = stad.southGoalZ;
+          ball.vz = -Math.abs(ball.vz) * 0.72;
+        }
+      }
+
+      // Goalpost edge bounces
+      for (let side = -1; side <= 1; side += 2) {
+        const postX = cx + side * stad.goalHalfW;
+        for (let gEnd = 0; gEnd < 2; gEnd++) {
+          const postZ = gEnd === 0 ? stad.northGoalZ : stad.southGoalZ;
+          const pdx = ball.x - postX;
+          const pdz = ball.z - postZ;
+          const pd = Math.hypot(pdx, pdz);
+          if (pd < 0.45 && pd > 0.001) {
+            const nx = pdx / pd;
+            const nz = pdz / pd;
+            ball.x = postX + nx * 0.45;
+            ball.z = postZ + nz * 0.45;
+            const dot = ball.vx * nx + ball.vz * nz;
+            if (dot < 0) {
+              ball.vx -= 1.8 * dot * nx;
+              ball.vz -= 1.8 * dot * nz;
+            }
+          }
+        }
+      }
+
+      // Player on foot kick ball
+      const pPos = this.playerController.position;
+      if (this.playerController.activeVehicleIndex < 0 && Math.abs(pPos[1]) < 2.0) {
+        const dxB = ball.x - pPos[0];
+        const dzB = ball.z - pPos[2];
+        const dB = Math.hypot(dxB, dzB);
+        if (dB < 0.95 && dB > 0.001) {
+          const kickSpd = Math.max(8.5, Math.abs(this.playerController.currentSpeed) * 1.9 + 5.5);
+          ball.vx = (dxB / dB) * kickSpd;
+          ball.vz = (dzB / dB) * kickSpd;
+          ball.vy = Math.max(ball.vy, 2.4);
+        }
+      }
+
+      // Vehicles driving on pitch punt the soccer ball dynamically!
+      for (let vIdx = 0; vIdx < this.vehicles.length; vIdx++) {
+        const car = this.vehicles[vIdx];
+        const vx = car.position[0];
+        const vz = car.position[2];
+        if (vx < cx - 50 || vx > cx + 50 || vz < cz - 62 || vz > cz + 62) continue;
+        const dxV = ball.x - vx;
+        const dzV = ball.z - vz;
+        const dSq = dxV * dxV + dzV * dzV;
+        if (dSq < 5.2) {
+          const dV = Math.sqrt(dSq) || 1;
+          const nx = dxV / dV;
+          const nz = dzV / dV;
+          const carSpd = Math.hypot(Math.sin(car.rotationY) * car.speed + car.velX, Math.cos(car.rotationY) * car.speed + car.velZ);
+          const launch = Math.max(9.0, carSpd * 1.65 + 4.5);
+          ball.x = vx + nx * 2.35;
+          ball.z = vz + nz * 2.35;
+          ball.vx = nx * launch;
+          ball.vz = nz * launch;
+          ball.vy = Math.min(9.5, 2.8 + carSpd * 0.28);
+        }
+      }
+    }
+
+    if (ball.entityId >= 0) {
+      ball.rotX += ball.vz * dt * 2.5;
+      ball.rotZ -= ball.vx * dt * 2.5;
+      const sx = Math.sin(ball.rotX * 0.5), cxRot = Math.cos(ball.rotX * 0.5);
+      const sz = Math.sin(ball.rotZ * 0.5), czRot = Math.cos(ball.rotZ * 0.5);
+      Mat4.fromTRSValues(
+        ball.x, ball.y, ball.z,
+        sx * czRot, -sx * sz, cxRot * sz, cxRot * czRot,
+        1, 1, 1,
+        this.tempBallMat
+      );
+      this.entityManager.updateEntityMatrixXYZ(ball.entityId, this.tempBallMat, ball.x, ball.y, ball.z, 0.8);
+    }
+
+    // Find 2 closest active Home & Away chasers to keep the match lively even while cars are on pitch
+    let closestHome1 = -1;
+    let closestHome2 = -1;
+    let homeDist1 = Infinity;
+    let homeDist2 = Infinity;
+    let closestAway1 = -1;
+    let closestAway2 = -1;
+    let awayDist1 = Infinity;
+    let awayDist2 = Infinity;
+    for (let i = 0; i < this.stadiumPlayers.length; i++) {
+      const sp = this.stadiumPlayers[i];
+      if (sp.ragdollActive) continue;
+      const d = Math.hypot(ball.x - sp.x, ball.z - sp.z);
+      if (sp.team === 'HOME' && (!sp.isKeeper || d < 14.0)) {
+        if (d < homeDist1) {
+          homeDist2 = homeDist1;
+          closestHome2 = closestHome1;
+          homeDist1 = d;
+          closestHome1 = i;
+        } else if (d < homeDist2) {
+          homeDist2 = d;
+          closestHome2 = i;
+        }
+      } else if (sp.team === 'AWAY' && (!sp.isKeeper || d < 14.0)) {
+        if (d < awayDist1) {
+          awayDist2 = awayDist1;
+          closestAway2 = closestAway1;
+          awayDist1 = d;
+          closestAway1 = i;
+        } else if (d < awayDist2) {
+          awayDist2 = d;
+          closestAway2 = i;
+        }
+      }
+    }
+
+    const ballShiftX = (ball.x - stad.center[0]) * 0.36;
+    const ballShiftZ = (ball.z - stad.center[2]) * 0.42;
+    const pitchMinX = stad.center[0] - stad.halfW + 1.5;
+    const pitchMaxX = stad.center[0] + stad.halfW - 1.5;
+    const pitchMinZ = stad.northGoalZ + 2.0;
+    const pitchMaxZ = stad.southGoalZ - 2.0;
+
+    for (let i = 0; i < this.stadiumPlayers.length; i++) {
+      const sp = this.stadiumPlayers[i];
+      if (sp.ragdollHitCooldown > 0) sp.ragdollHitCooldown = Math.max(0, sp.ragdollHitCooldown - dt);
+      if (sp.kickCooldown > 0) sp.kickCooldown = Math.max(0, sp.kickCooldown - dt);
+
+      if (sp.ragdollActive) {
+        this.stepAndRenderRagdoll(dt, sp, i * 0.31);
+        sp.punchTarget.position[0] = sp.ragdollComX;
+        sp.punchTarget.position[1] = Math.max(0, sp.ragdollComY - 0.85);
+        sp.punchTarget.position[2] = sp.ragdollComZ;
+        if ((sp.ragdollTimer <= 0 && sp.ragdollComY <= 1.6) || sp.ragdollAge >= 2.2) {
+          sp.ragdollActive = false;
+          sp.usingRagdollTrack = false;
+          if (sp.ragdollSlotIdx >= 0 && sp.ragdollSlotIdx < this.stadiumRagdollPoolOwner.length) {
+            this.stadiumRagdollPoolOwner[sp.ragdollSlotIdx] = -1;
+          }
+          sp.ragdollSlotIdx = -1;
+          sp.ragdollJointOffset = -1;
+          sp.ragdollVx = 0;
+          sp.ragdollVy = 0;
+          sp.ragdollVz = 0;
+          sp.x = Math.max(pitchMinX, Math.min(pitchMaxX, sp.ragdollComX));
+          sp.z = Math.max(pitchMinZ, Math.min(pitchMaxZ, sp.ragdollComZ));
+          sp.ragdollPitch = 0;
+          sp.ragdollRoll = 0;
+          sp.punchTarget.position[1] = 0;
+          const recOff = sp.usingFastTrack ? sp.fastWalkTrackOffset : sp.walkTrackOffset;
+          for (let p = 0; p < sp.entityIds.length; p++) {
+            this.entityManager.setEntityAnimOffset(sp.entityIds[p], recOff);
+          }
+        } else {
+          continue;
+        }
+      }
+
+      const isPrimaryChaser = i === closestHome1 || i === closestAway1;
+      const isSecondChaser = i === closestHome2 || i === closestAway2;
+      let tx: number;
+      let tz: number;
+      if (isPrimaryChaser && ball.goalCooldown <= 0) {
+        tx = ball.x;
+        tz = ball.z;
+      } else if (isSecondChaser && ball.goalCooldown <= 0) {
+        tx = Math.max(pitchMinX, Math.min(pitchMaxX, ball.x + ((i % 2 === 0 ? 1 : -1) * 3.8)));
+        tz = Math.max(pitchMinZ, Math.min(pitchMaxZ, ball.z + (sp.team === 'HOME' ? -3.0 : 3.0)));
+      } else if (sp.isKeeper) {
+        tx = stad.center[0] + Math.max(-4.2, Math.min(4.2, (ball.x - stad.center[0]) * 0.45));
+        tz = sp.homeZ;
+      } else {
+        const swayX = Math.sin(elapsedSec * 1.4 + i * 0.9) * 2.2;
+        const swayZ = Math.cos(elapsedSec * 1.2 + i * 1.1) * 2.4;
+        tx = Math.max(pitchMinX, Math.min(pitchMaxX, sp.homeX + ballShiftX + swayX));
+        tz = Math.max(pitchMinZ, Math.min(pitchMaxZ, sp.homeZ + ballShiftZ + swayZ));
+      }
+
+      const dx = tx - sp.x;
+      const dz = tz - sp.z;
+      const distT = Math.hypot(dx, dz);
+      const sprinting = (isPrimaryChaser || isSecondChaser) && distT > 0.9;
+
+      if (distT > 0.25) {
+        sp.rotY = Math.atan2(dx, dz);
+        const moveSpd = isPrimaryChaser ? 7.8 : isSecondChaser ? 6.4 : 3.4;
+        const step = Math.min(distT, moveSpd * dt);
+        sp.x += (dx / distT) * step;
+        sp.z += (dz / distT) * step;
+      } else {
+        sp.rotY = Math.atan2(ball.x - sp.x, ball.z - sp.z);
+      }
+
+      // Kick soccer ball toward opponent goal when within foot range!
+      const distBall = Math.hypot(ball.x - sp.x, ball.z - sp.z);
+      if (distBall < 0.92 && sp.kickCooldown <= 0 && ball.goalCooldown <= 0) {
+        sp.kickCooldown = 0.65;
+        const targetGoalZ = sp.team === 'HOME' ? stad.southGoalZ + 2.0 : stad.northGoalZ - 2.0;
+        const spreadX = ((i % 5) - 2) * 3.8 + Math.sin(elapsedSec * 2.1 + i) * 3.2;
+        const gx = stad.center[0] + spreadX - ball.x;
+        const gz = targetGoalZ - ball.z;
+        const gLen = Math.hypot(gx, gz) || 1;
+        const power = sp.isKeeper ? 17.5 : 13.5 + (i % 3) * 1.8;
+        ball.vx = (gx / gLen) * power;
+        ball.vz = (gz / gLen) * power;
+        ball.vy = sp.isKeeper ? 4.4 : 2.2 + (i % 2) * 1.1;
+      }
+
+      if (sprinting !== sp.usingFastTrack) {
+        sp.usingFastTrack = sprinting;
+        const targetOff = sprinting ? sp.fastWalkTrackOffset : sp.walkTrackOffset;
+        for (let p = 0; p < sp.entityIds.length; p++) {
+          this.entityManager.setEntityAnimOffset(sp.entityIds[p], targetOff);
+        }
+      }
+
+      sp.punchTarget.position[0] = sp.x;
+      sp.punchTarget.position[1] = 0;
+      sp.punchTarget.position[2] = sp.z;
+
+      const halfY = sp.rotY * 0.5;
+      Mat4.fromTRSValues(
+        sp.x, 0, sp.z,
+        0, Math.sin(halfY), 0, Math.cos(halfY),
+        sp.scaleXZ, sp.scaleY, sp.scaleXZ,
+        this.tempCitizenMat
+      );
+      for (let p = 0; p < sp.entityIds.length; p++) {
+        this.entityManager.updateEntityMatrixXYZ(sp.entityIds[p], this.tempCitizenMat, sp.x, 0.9, sp.z, 1.9);
+      }
+    }
+  }
+
+  private computeDistrictName(x: number, z: number): string {
+    if (x >= 302 && x <= 406 && z >= 4 && z <= 132) return 'Metro Arena Stadium';
+    if (x >= -158 && x <= -98 && z >= 176 && z <= 242) return 'Starlight Luna Park';
+    if (x >= -222 && x <= -162 && z >= -172 && z <= -106) return 'Memorial Cemetery';
+    if (x >= -94 && x <= -34 && z >= -172 && z <= -106) return 'NW Central Park';
+    if (x >= 98 && x <= 158 && z >= -172 && z <= -106) return 'East Civic Park';
+    if (x >= -94 && x <= -34 && z >= 176 && z <= 242) return 'South Fountain Park';
+    if (z < -185) return 'Max Security Prison';
+    if (x >= -36 && x <= 26 && z >= 58 && z <= 108) return 'South Precinct';
+    if (x >= -38 && x <= 98 && z >= -42 && z <= 46) return 'Downtown Core';
+    if (x > 165) return 'Harbor East';
+    if (x < -105) return 'West Suburbs';
+    if (z > 135) return 'Metro South Ring';
+    if (z < -70) return 'North Parkway';
+    return 'Midtown';
+  }
+
+  public getMinimapSnapshot(): MinimapSnapshot {
+    const buf = this.minimapSnapshotBuf;
+    const pPos = this.playerController.position;
+    buf.playerX = pPos[0];
+    buf.playerZ = pPos[2];
+    const activeV = this.playerController.activeVehicleIndex;
+    buf.isDriving = activeV >= 0;
+    buf.playerRotY =
+      activeV >= 0 && this.vehicles[activeV]
+        ? this.vehicles[activeV].rotationY
+        : this.playerController.rotationY;
+    buf.camTheta = this.playerController.cameraTheta;
+    buf.policeAlertActive = this.policeAlertActive;
+    buf.bigCrimeActive = this.bigCrimeActive;
+    buf.ballX = this.stadiumSoccerBall.x;
+    buf.ballZ = this.stadiumSoccerBall.z;
+    buf.landmarks = this.cityLandmarks;
+
+    const vLen = this.vehicles.length;
+    if (this.minimapVehiclesBuf.length !== vLen) {
+      this.minimapVehiclesBuf = new Array(vLen);
+      for (let i = 0; i < vLen; i++) {
+        this.minimapVehiclesBuf[i] = { x: 0, z: 0, rotY: 0, kind: 'parked', activeAlert: false };
+      }
+      buf.vehicles = this.minimapVehiclesBuf;
+    }
+
+    for (let i = 0; i < vLen; i++) {
+      const car = this.vehicles[i];
+      const slot = this.minimapVehiclesBuf[i];
+      slot.x = car.position[0];
+      slot.z = car.position[2];
+      slot.rotY = car.rotationY;
+      if (car.id.startsWith('police_')) {
+        slot.kind = 'police';
+        slot.activeAlert = this.policeAlertActive;
+      } else if (car.id.startsWith('traffic_')) {
+        slot.kind = 'traffic';
+        slot.activeAlert = false;
+      } else {
+        slot.kind = 'parked';
+        slot.activeAlert = false;
+      }
+    }
+    return buf;
   }
 }

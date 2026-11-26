@@ -254,7 +254,7 @@ export class FlatEntityManager {
         const cy = fView[eOffset + 17];
         const cz = fView[eOffset + 18];
 
-        if (useDistCull) {
+        if (useDistCull && (uView[eOffset + 22] & 4) === 0) {
           const dx = cx - camX;
           const dy = cy - camY;
           const dz = cz - camZ;
@@ -427,6 +427,7 @@ export class FlatEntityManager {
     this.meshIsFloorCache[id] =
       lowerName.includes('floor') ||
       lowerName.includes('ground') ||
+      lowerName.includes('cloud') ||
       lowerName.includes('city_road') ||
       lowerName.includes('city_sidewalk') ||
       lowerName.includes('city_stripe') ||

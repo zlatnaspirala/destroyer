@@ -83,7 +83,8 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
 
   var isVisible = true;
   if (camera.cullingEnabled == 1u) {
-    isVisible = isSphereInFrustum(worldCenter, worldRadius) && isWithinCullDistance(worldCenter, worldRadius);
+    let skipDistCull = (entity.flags & 4u) != 0u;
+    isVisible = isSphereInFrustum(worldCenter, worldRadius) && (skipDistCull || isWithinCullDistance(worldCenter, worldRadius));
   }
 
   if (isVisible) {
@@ -171,7 +172,8 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
       let worldRadius = entity.sphereCenter.w;
 
       if (camera.cullingEnabled == 1u) {
-        isVisible = isSphereInFrustum(worldCenter, worldRadius) && isWithinCullDistance(worldCenter, worldRadius);
+        let skipDistCull = (entity.flags & 4u) != 0u;
+        isVisible = isSphereInFrustum(worldCenter, worldRadius) && (skipDistCull || isWithinCullDistance(worldCenter, worldRadius));
       } else {
         isVisible = true;
       }

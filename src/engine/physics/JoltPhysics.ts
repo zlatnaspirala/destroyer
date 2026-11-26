@@ -507,15 +507,15 @@ export class JoltPhysics {
       const dotFwd = toLen > 0.001 ? (toCarX * fx + toCarZ * fz) / toLen : 1.0;
 
       if (dotFwd > 0.08 || surfaceDist < 0.75) {
-        // Every punch deals 8% damage to the car + rocks its body slightly
-        car.health = Math.max(0, car.health - 8);
-        car.velX += fx * 2.4;
-        car.velZ += fz * 2.4;
+        // Every punch deals 4% damage (25 punches to wreck) + strong shove & suspension rock even on wrecked hulls
+        car.health = Math.max(0, car.health - 4);
+        car.velX += fx * 3.8;
+        car.velZ += fz * 3.8;
         const armX = closestWorldX - car.position[0];
         const armZ = closestWorldZ - car.position[2];
-        car.angularVelY += (armZ * fx - armX * fz) * 0.25;
-        car.tiltX = -fz * 0.075;
-        car.tiltZ = fx * 0.075;
+        car.angularVelY += (armZ * fx - armX * fz) * 0.42;
+        car.tiltX = -fz * 0.11;
+        car.tiltZ = fx * 0.11;
         if (car.id.startsWith('police_car_')) {
           this.scratchPunchResult.hitPoliceCar = true;
         }
@@ -827,6 +827,100 @@ export class JoltPhysics {
     }
 
     return closestT;
+  }
+
+  /**
+   * Zero-allocation Line-of-Sight check against solid walls, houses, and upper building slabs.
+   * Returns true if observer [ax,ay,az] has unobstructed sight to target [bx,by,bz],
+   * or false if any house wall / building wall / roof / ceiling blocks the ray.
+   */
+  public hasLineOfSight(
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number,
+    ignoreColliderIdA = '',
+    ignoreColliderIdB = ''
+  ): boolean {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const dz = bz - az;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist < 0.25) return true;
+
+    const invDist = 1.0 / dist;
+    const dirX = dx * invDist;
+    const dirY = dy * invDist;
+    const dirZ = dz * invDist;
+    const maxRayT = dist - 0.22;
+
+    const cols = this.colliderList;
+    const colLen = cols.length;
+
+    for (let cIdx = 0; cIdx < colLen; cIdx++) {
+      const col = cols[cIdx];
+      if (col.isTrigger || col.id === 'ground_slab') continue;
+      if (col.id === ignoreColliderIdA || col.id === ignoreColliderIdB) continue;
+      if (col.category === 'prop') continue;
+
+      const c = col.center;
+      const s = col.size;
+      const isArchitecturalObstacle =
+        col.category === 'wall' ||
+        (col.category === 'floor' && c[1] + s[1] > 0.45 && !this.vehicleColliderLookup.has(col.id));
+      if (!isArchitecturalObstacle) continue;
+
+      const minX = c[0] - s[0], maxX = c[0] + s[0];
+      const minY = c[1] - s[1], maxY = c[1] + s[1];
+      const minZ = c[2] - s[2], maxZ = c[2] + s[2];
+
+      let tmin = 0.05;
+      let tmax = maxRayT;
+
+      if (Math.abs(dirX) < 1e-6) {
+        if (ax < minX || ax > maxX) continue;
+      } else {
+        const invD = 1.0 / dirX;
+        let t1 = (minX - ax) * invD;
+        let t2 = (maxX - ax) * invD;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        if (t1 > tmin) tmin = t1;
+        if (t2 < tmax) tmax = t2;
+        if (tmin > tmax) continue;
+      }
+
+      if (Math.abs(dirY) < 1e-6) {
+        if (ay < minY || ay > maxY) continue;
+      } else {
+        const invD = 1.0 / dirY;
+        let t1 = (minY - ay) * invD;
+        let t2 = (maxY - ay) * invD;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        if (t1 > tmin) tmin = t1;
+        if (t2 < tmax) tmax = t2;
+        if (tmin > tmax) continue;
+      }
+
+      if (Math.abs(dirZ) < 1e-6) {
+        if (az < minZ || az > maxZ) continue;
+      } else {
+        const invD = 1.0 / dirZ;
+        let t1 = (minZ - az) * invD;
+        let t2 = (maxZ - az) * invD;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        if (t1 > tmin) tmin = t1;
+        if (t2 < tmax) tmax = t2;
+        if (tmin > tmax) continue;
+      }
+
+      if (tmin <= tmax && tmin <= maxRayT) {
+        return false;
+      }
+    }
+
+    return true;
   }
 
   /**
@@ -1260,23 +1354,25 @@ export class JoltPhysics {
    * Simulates coasting knockback velocity, tire friction, tilt recovery, and chain collisions
    * for all non-driven cars (zero heap allocation). Returns true if any parked car moved/tilted.
    */
-  public updateNonDrivenVehicles(dt: number, activeVehicleIndex: number): boolean {
+  public updateNonDrivenVehicles(dt: number, activeVehicleIndex: number, ignoreVehicleIndex = -1): boolean {
     if (this.vehicles.length === 0 || dt <= 0) return false;
     const clampedDt = Math.min(dt, 0.05);
     const tiltDecay = Math.max(0, 1.0 - clampedDt * 9.0);
     const linFriction = Math.max(0, 1.0 - clampedDt * 4.2);
-    const angFriction = Math.max(0, 1.0 - clampedDt * 5.0);
+    const angFriction = Math.max(0, 1.0 - clampedDt * 6.5);
     let anyDirty = false;
 
     for (let i = 0; i < this.vehicles.length; i++) {
-      if (i === activeVehicleIndex) continue;
+      if (i === activeVehicleIndex || i === ignoreVehicleIndex) continue;
       const car = this.vehicles[i];
       if (car.impactCooldown > 0) {
         car.impactCooldown = Math.max(0, car.impactCooldown - clampedDt);
       }
+      if (car.angularVelY > 4.2) car.angularVelY = 4.2;
+      else if (car.angularVelY < -4.2) car.angularVelY = -4.2;
 
       const hasTilt = Math.abs(car.tiltX) > 0.001 || Math.abs(car.tiltZ) > 0.001;
-      const hasVel = Math.abs(car.velX) > 0.04 || Math.abs(car.velZ) > 0.04 || Math.abs(car.angularVelY) > 0.01;
+      const hasVel = Math.abs(car.velX) > 0.04 || Math.abs(car.velZ) > 0.04 || Math.abs(car.angularVelY) > 0.02;
       if (!hasTilt && !hasVel) {
         car.velX = 0;
         car.velZ = 0;
@@ -1306,21 +1402,70 @@ export class JoltPhysics {
           speedScalar,
           car
         );
-        car.position[0] = Math.max(-245, Math.min(260, res.x));
+        car.position[0] = Math.max(-260, Math.min(420, res.x));
         car.position[1] = car.position[1] + (res.y - car.position[1]) * Math.min(1.0, clampedDt * 16.0);
-        car.position[2] = Math.max(-265, Math.min(220, res.z));
+        car.position[2] = Math.max(-268, Math.min(275, res.z));
         if (res.collided) {
           car.velX *= 0.35;
           car.velZ *= 0.35;
+          car.angularVelY *= 0.35;
         }
         car.velX *= linFriction;
         car.velZ *= linFriction;
         car.angularVelY *= angFriction;
+        if (Math.abs(car.angularVelY) < 0.04) car.angularVelY = 0;
         this.updateVehicleCollider(car.colliderId, car.position[0], car.position[1], car.position[2], car.rotationY);
       }
     }
 
     return anyDirty;
+  }
+
+  /**
+   * Zero-alloc forward probe against static walls/buildings/poles for AI vehicle pathing & avoidance.
+   */
+  public isPathBlockedByStaticWall(
+    x: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    checkDist: number,
+    halfWidth = 1.05,
+    groundY = 0.06
+  ): boolean {
+    const endX = x + dirX * checkDist;
+    const endZ = z + dirZ * checkDist;
+    const pad = halfWidth + 0.35;
+    const minBX = Math.min(x, endX) - pad;
+    const maxBX = Math.max(x, endX) + pad;
+    const minBZ = Math.min(z, endZ) - pad;
+    const maxBZ = Math.max(z, endZ) + pad;
+    const sampleCount = Math.max(2, Math.min(6, Math.ceil(checkDist / 2.5)));
+    const cols = this.colliderList;
+
+    for (let i = 0; i < cols.length; i++) {
+      const col = cols[i];
+      if (col.isTrigger || col.category === 'floor' || col.category === 'prop') continue;
+      if (col.id.startsWith('veh_col_')) continue;
+      const c = col.center;
+      const s = col.size;
+      if (c[1] + s[1] <= groundY + 0.28 || c[1] - s[1] >= groundY + 1.65) continue;
+      if (c[0] + s[0] < minBX || c[0] - s[0] > maxBX || c[2] + s[2] < minBZ || c[2] - s[2] > maxBZ) continue;
+
+      const colMinX = c[0] - s[0] - halfWidth;
+      const colMaxX = c[0] + s[0] + halfWidth;
+      const colMinZ = c[2] - s[2] - halfWidth;
+      const colMaxZ = c[2] + s[2] + halfWidth;
+      for (let step = 1; step <= sampleCount; step++) {
+        const t = (step / sampleCount) * checkDist;
+        const sx = x + dirX * t;
+        const sz = z + dirZ * t;
+        if (sx >= colMinX && sx <= colMaxX && sz >= colMinZ && sz <= colMaxZ) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   /**
@@ -1500,15 +1645,25 @@ export class JoltPhysics {
                     selfVehicle.tiltZ = pushNx * Math.min(0.09, closingSpeed * 0.004);
                   }
 
-                  if (closingSpeed > 3.5) {
-                    const dmg = Math.max(4, Math.min(26, Math.round(3 + closingSpeed * 0.75)));
-                    if (selfVehicle && selfVehicle.impactCooldown <= 0) {
-                      selfVehicle.health = Math.max(0, selfVehicle.health - dmg);
-                      selfVehicle.impactCooldown = 0.35;
-                    }
-                    if (otherCar.impactCooldown <= 0) {
-                      otherCar.health = Math.max(0, otherCar.health - dmg);
-                      otherCar.impactCooldown = 0.35;
+                  if (closingSpeed > 6.5) {
+                    const selfIsAi = !!selfVehicle?.isAiControlled;
+                    const otherIsAi = !!otherCar.isAiControlled;
+                    const bothNonPlayer = selfIsAi && otherIsAi;
+                    // AI traffic/patrol scrapes never self-burn the police fleet; player collisions deal real crash damage
+                    if (!bothNonPlayer) {
+                      const dmg = Math.max(2, Math.min(18, Math.round(closingSpeed * 0.65)));
+                      if (selfVehicle && !selfIsAi && selfVehicle.impactCooldown <= 0) {
+                        selfVehicle.health = Math.max(0, selfVehicle.health - dmg);
+                        selfVehicle.impactCooldown = 0.42;
+                      }
+                      if (!otherIsAi && otherCar.impactCooldown <= 0) {
+                        otherCar.health = Math.max(0, otherCar.health - dmg);
+                        otherCar.impactCooldown = 0.42;
+                      } else if (!selfIsAi && closingSpeed > 9.5 && otherCar.impactCooldown <= 0) {
+                        // Fast player ram still damages AI cars
+                        otherCar.health = Math.max(0, otherCar.health - Math.max(3, Math.round(dmg * 0.6)));
+                        otherCar.impactCooldown = 0.45;
+                      }
                     }
                   }
                 }
@@ -1523,10 +1678,10 @@ export class JoltPhysics {
       }
     }
 
-    if (hitWallHard && selfVehicle && selfVehicle.impactCooldown <= 0 && Math.abs(vehicleSpeed) > 10.0) {
-      const wallDmg = Math.max(3, Math.min(18, Math.round((Math.abs(vehicleSpeed) - 8.5) * 0.65)));
+    if (hitWallHard && selfVehicle && !selfVehicle.isAiControlled && selfVehicle.impactCooldown <= 0 && Math.abs(vehicleSpeed) > 13.5) {
+      const wallDmg = Math.max(2, Math.min(14, Math.round((Math.abs(vehicleSpeed) - 11.5) * 0.55)));
       selfVehicle.health = Math.max(0, selfVehicle.health - wallDmg);
-      selfVehicle.impactCooldown = 0.40;
+      selfVehicle.impactCooldown = 0.48;
       selfVehicle.tiltX = -fwdZ * 0.08;
       selfVehicle.tiltZ = fwdX * 0.08;
     }

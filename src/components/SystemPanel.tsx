@@ -10,6 +10,7 @@ import {
   Eye,
   Layers,
   Moon,
+  Navigation,
   Pause,
   Play,
   RotateCcw,
@@ -63,6 +64,15 @@ export const SystemPanel: React.FC<SystemPanelProps> = ({
 
   const handleSSRToggle = () => {
     renderer.ssrEnabled = !renderer.ssrEnabled;
+    onUpdate();
+  };
+
+  const handleTrafficGridToggle = () => {
+    if (engine) {
+      engine.toggleTrafficGridOverlay();
+    } else {
+      renderer.trafficGridOverlay = !renderer.trafficGridOverlay;
+    }
     onUpdate();
   };
 
@@ -431,7 +441,7 @@ export const SystemPanel: React.FC<SystemPanelProps> = ({
           <span className="text-[11px] font-mono text-zinc-400">Real-time WGSL Shaders</span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {/* Bloom */}
           <button
             onClick={handleBloomToggle}
@@ -507,6 +517,32 @@ export const SystemPanel: React.FC<SystemPanelProps> = ({
             </div>
             <p className="text-[11px] text-zinc-400 mt-1">
               Screen-space planar surface reflections on glossy materials.
+            </p>
+          </button>
+
+          {/* Static Painted Lane Arrows (Obavezan Smer) */}
+          <button
+            onClick={handleTrafficGridToggle}
+            className={`p-3 rounded-lg border text-left transition-all ${
+              renderer.trafficGridOverlay
+                ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-200'
+                : 'bg-zinc-950/60 border-zinc-800/60 text-zinc-400 hover:border-zinc-700'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-xs flex items-center gap-1.5">
+                <Navigation className="w-3.5 h-3.5 text-emerald-400" /> Lane Arrows (Obavezan Smer)
+              </span>
+              <span
+                className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
+                  renderer.trafficGridOverlay ? 'bg-emerald-500/20 text-emerald-300' : 'bg-zinc-800 text-zinc-500'
+                }`}
+              >
+                {renderer.trafficGridOverlay ? 'ON' : 'OFF'}
+              </span>
+            </div>
+            <p className="text-[11px] text-zinc-400 mt-1">
+              Static painted white mandatory-direction arrows before intersections.
             </p>
           </button>
         </div>

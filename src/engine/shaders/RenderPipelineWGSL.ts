@@ -61,7 +61,7 @@ struct EngineParams {
   exposure: f32,
   shadowStrength: f32,
   fogDensity: f32,
-  pad3: f32,
+  trafficGridOverlay: f32,
 };
 
 @group(0) @binding(0) var<uniform> camera: CameraUniforms;
@@ -234,6 +234,74 @@ fn calculateShadow(worldPos: vec3<f32>, normal: vec3<f32>) -> f32 {
   return shadow / 9.0;
 }
 
+fn sampleStaticLaneArrow(fwd: f32, lat: f32) -> f32 {
+  if (abs(fwd) > 1.35 || abs(lat) > 0.65) {
+    return 0.0;
+  }
+  let inShaft = smoothstep(0.035, 0.0, max(abs(fwd + 0.45) - 0.70, abs(lat) - 0.11));
+  var inHead = 0.0;
+  if (fwd > 0.15 && fwd < 1.12) {
+    let halfW = (1.08 - fwd) * 0.54;
+    inHead = smoothstep(0.035, 0.0, abs(lat) - halfW) * smoothstep(0.15, 0.21, fwd) * smoothstep(1.11, 1.05, fwd);
+  }
+  return clamp(max(inShaft, inHead), 0.0, 1.0);
+}
+
+fn evaluateMandatoryRoadArrow(worldXZ: vec2<f32>, camDist: f32) -> f32 {
+  let fade = clamp(1.0 - camDist / 145.0, 0.0, 1.0);
+  if (fade <= 0.01) {
+    return 0.0;
+  }
+
+  let ewAves = array<f32, 7>(-174.0, -104.0, -34.0, 34.0, 104.0, 174.0, 244.0);
+  let nsStreets = array<f32, 9>(-224.0, -160.0, -96.0, -32.0, 30.0, 96.0, 160.0, 224.0, 288.0);
+
+  var minAvDist = 999.0;
+  var nearestAv = 0.0;
+  for (var i = 0; i < 7; i++) {
+    let d = abs(worldXZ.y - ewAves[i]);
+    if (d < minAvDist) {
+      minAvDist = d;
+      nearestAv = ewAves[i];
+    }
+  }
+
+  var minStDist = 999.0;
+  var nearestSt = 0.0;
+  for (var j = 0; j < 9; j++) {
+    let d = abs(worldXZ.x - nsStreets[j]);
+    if (d < minStDist) {
+      minStDist = d;
+      nearestSt = nsStreets[j];
+    }
+  }
+
+  var arrowMask = 0.0;
+  let onEW = (minAvDist < 5.5) && (worldXZ.x >= -240.0) && (worldXZ.x <= 304.0);
+  let onNS = (minStDist < 5.5) && (worldXZ.y >= -202.0) && (worldXZ.y <= 254.0);
+
+  // Subtle static "Obavezan Smer" painted white lane arrows 13.5m upstream of intersections
+  if (onEW) {
+    if (nearestSt > -223.0) {
+      arrowMask = max(arrowMask, sampleStaticLaneArrow(worldXZ.x - (nearestSt - 13.5), worldXZ.y - (nearestAv + 2.7)));
+    }
+    if (nearestSt < 287.0) {
+      arrowMask = max(arrowMask, sampleStaticLaneArrow((nearestSt + 13.5) - worldXZ.x, worldXZ.y - (nearestAv - 2.7)));
+    }
+  }
+
+  if (onNS) {
+    if (nearestAv > -173.0 || abs(nearestSt + 32.0) < 0.5) {
+      arrowMask = max(arrowMask, sampleStaticLaneArrow(worldXZ.y - (nearestAv - 13.5), worldXZ.x - (nearestSt - 2.7)));
+    }
+    if (nearestAv < 243.0) {
+      arrowMask = max(arrowMask, sampleStaticLaneArrow((nearestAv + 13.5) - worldXZ.y, worldXZ.x - (nearestSt + 2.7)));
+    }
+  }
+
+  return arrowMask * fade;
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
   let mat = materials[in.materialId];
@@ -309,6 +377,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     albedo = clamp(mat.baseColor.rgb + vec3<f32>(speckle), vec3<f32>(0.03), vec3<f32>(0.25));
     roughness = clamp(mat.roughness + speckle * 0.4, 0.75, 0.96);
     metallic = 0.02;
+
+    if (engine.trafficGridOverlay > 0.5) {
+      let camDist = length(camera.camPos.xyz - in.worldPos);
+      let arrowMask = evaluateMandatoryRoadArrow(in.worldPos.xz, camDist);
+      if (arrowMask > 0.005) {
+        let paintColor = vec3<f32>(0.78, 0.79, 0.76) * (0.90 + roadGrain * 0.18);
+        albedo = mix(albedo, paintColor, arrowMask * 0.76);
+        roughness = mix(roughness, 0.82, arrowMask * 0.76);
+      }
+    }
   } else if ((mat.flags & 1u) != 0u && in.skinWeightDebug.x > 0.01) {
     // 2. Skinned Combat Mech Custom High-Detail PBR Finish
     let j = in.primaryJoint;
@@ -352,68 +430,80 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
   }
 
-  var F0 = vec3<f32>(0.04);
-  F0 = mix(F0, albedo, metallic);
+  let isSkyCloud = !isSkinnedVertex && (mat.flags & 16u) != 0u;
+  var color = vec3<f32>(0.0);
+  if (isSkyCloud) {
+    // Soft sunlit / moonlit 3D atmospheric cloud shading (warm top, gentle cool underbelly)
+    let cloudTop = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+    let sunWrap = clamp(dot(N, L) * 0.45 + 0.55, 0.0, 1.0);
+    let sunTint = mix(engine.ambientColor.rgb * 0.9 + vec3<f32>(0.18), engine.lightColor.rgb, 0.55);
+    let skyGlow = engine.skyHorizonColor.rgb * 0.55 + vec3<f32>(0.22);
+    let cloudLit = mix(skyGlow, sunTint * clamp(engine.lightColor.a * 0.52, 0.32, 1.25), cloudTop * 0.65 + sunWrap * 0.35);
+    color = albedo * max(cloudLit, vec3<f32>(0.16, 0.20, 0.30));
+  } else {
+    var F0 = vec3<f32>(0.04);
+    F0 = mix(F0, albedo, metallic);
 
-  let NDF = distributionGGX(N, H, roughness);
-  let G = geometrySmith(N, V, L, roughness);
-  let F = fresnelSchlick(max(dot(H, V), 0.0), F0);
+    let NDF = distributionGGX(N, H, roughness);
+    let G = geometrySmith(N, V, L, roughness);
+    let F = fresnelSchlick(max(dot(H, V), 0.0), F0);
 
-  let numerator = NDF * G * F;
-  let denominator = 4.0 * max(dot(N, V), 0.0) * NdotL + 0.0001;
-  let specular = numerator / denominator;
+    let numerator = NDF * G * F;
+    let denominator = 4.0 * max(dot(N, V), 0.0) * NdotL + 0.0001;
+    let specular = numerator / denominator;
 
-  let kS = F;
-  var kD = vec3<f32>(1.0) - kS;
-  kD *= (1.0 - metallic);
+    let kS = F;
+    var kD = vec3<f32>(1.0) - kS;
+    kD *= (1.0 - metallic);
 
-  // Directional Light with soft PCF shadow & dynamic day/night shadow strength
-  let shadow = calculateShadow(in.worldPos, N);
-  let shadowAmt = clamp(engine.shadowStrength, 0.15, 0.85);
-  let shadowFactor = mix(1.0 - shadowAmt, 1.0, shadow);
+    // Directional Light with soft PCF shadow & dynamic day/night shadow strength
+    let shadow = calculateShadow(in.worldPos, N);
+    let shadowAmt = clamp(engine.shadowStrength, 0.15, 0.85);
+    let shadowFactor = mix(1.0 - shadowAmt, 1.0, shadow);
 
-  // Calibrated Direct Sunlight / Moonlight Radiance with Cast Shadows
-  let lightIntensity = clamp(engine.lightColor.a, 0.08, 4.0);
-  let radiance = engine.lightColor.rgb * lightIntensity;
-  let Lo = (kD * albedo / PI + specular) * radiance * NdotL * shadowFactor;
+    // Calibrated Direct Sunlight / Moonlight Radiance with Cast Shadows
+    let lightIntensity = clamp(engine.lightColor.a, 0.08, 4.0);
+    let radiance = engine.lightColor.rgb * lightIntensity;
+    let Lo = (kD * albedo / PI + specular) * radiance * NdotL * shadowFactor;
 
-  // Rich Hemispheric Sky & Ground Ambient Light
-  let skyLight = engine.ambientColor.rgb * (clamp(N.y * 0.5 + 0.5, 0.0, 1.0) * engine.ambientColor.a * 0.65);
-  let groundBounce = engine.ambientColor.rgb * 0.35 * (clamp(-N.y * 0.5 + 0.5, 0.0, 1.0) * 0.25);
-  let ambient = (skyLight + groundBounce) * albedo * clamp(mat.ao, 0.1, 1.0);
+    // Rich Hemispheric Sky & Ground Ambient Light
+    let skyLight = engine.ambientColor.rgb * (clamp(N.y * 0.5 + 0.5, 0.0, 1.0) * engine.ambientColor.a * 0.65);
+    let groundBounce = engine.ambientColor.rgb * 0.35 * (clamp(-N.y * 0.5 + 0.5, 0.0, 1.0) * 0.25);
+    let ambient = (skyLight + groundBounce) * albedo * clamp(mat.ao, 0.1, 1.0);
 
-  var color = ambient + Lo + emissive;
+    color = ambient + Lo + emissive;
 
-  // 1. Procedural HDR Bloom Glow
-  if (engine.bloomEnabled > 0.5) {
-    let luminance = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
-    if (luminance > 1.0) {
-      let bloomAmt = min(0.6, (luminance - 1.0) * 0.25);
-      color += (emissive + vec3<f32>(0.08, 0.12, 0.18)) * bloomAmt;
+    // 1. Procedural HDR Bloom Glow
+    if (engine.bloomEnabled > 0.5) {
+      let luminance = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
+      if (luminance > 1.0) {
+        let bloomAmt = min(0.6, (luminance - 1.0) * 0.25);
+        color += (emissive + vec3<f32>(0.08, 0.12, 0.18)) * bloomAmt;
+      }
+    }
+
+    // 2. Volumetric Scattering Light Shafts (God Rays)
+    let volumetricActive = engine.lightDir.w;
+    if (volumetricActive > 0.5) {
+      let viewDir = normalize(camera.camPos.xyz - in.worldPos);
+      let dotLV = max(dot(L, viewDir), 0.0);
+      let shafts = pow(dotLV, 16.0) * 0.18;
+      color += engine.lightColor.rgb * shafts;
+    }
+
+    // 3. Screen-Space Ground Reflection (SSR)
+    if (engine.ssrEnabled > 0.5 && N.y > 0.7) {
+      let reflectVec = reflect(-V, N);
+      let refColor = albedo * 0.25 + engine.skyHorizonColor.rgb * 0.45 * max(0.0, reflectVec.y);
+      color = mix(color, refColor, 0.3 * (1.0 - roughness) * metallic);
     }
   }
 
-  // 2. Volumetric Scattering Light Shafts (God Rays)
-  let volumetricActive = engine.lightDir.w;
-  if (volumetricActive > 0.5) {
-    let viewDir = normalize(camera.camPos.xyz - in.worldPos);
-    let dotLV = max(dot(L, viewDir), 0.0);
-    let shafts = pow(dotLV, 16.0) * 0.18;
-    color += engine.lightColor.rgb * shafts;
-  }
-
-  // 3. Screen-Space Ground Reflection (SSR)
-  if (engine.ssrEnabled > 0.5 && N.y > 0.7) {
-    let reflectVec = reflect(-V, N);
-    let refColor = albedo * 0.25 + engine.skyHorizonColor.rgb * 0.45 * max(0.0, reflectVec.y);
-    color = mix(color, refColor, 0.3 * (1.0 - roughness) * metallic);
-  }
-
-  // 4. Atmospheric Distance Fog blending distant skyline smoothly into current sky horizon
+  // 4. Crisp Light Atmospheric Distance Fog (starts far out at 95m..320m; gentle on high clouds)
   let camDist = length(camera.camPos.xyz - in.worldPos);
   let fogDensity = clamp(engine.fogDensity, 0.0, 0.02);
-  let fogAmt = clamp((1.0 - exp(-camDist * fogDensity)) * smoothstep(32.0, 110.0, camDist), 0.0, 0.72);
-  color = mix(color, engine.skyHorizonColor.rgb, fogAmt);
+  let fogAmt = clamp((1.0 - exp(-camDist * fogDensity)) * smoothstep(95.0, 320.0, camDist), 0.0, 0.34);
+  color = mix(color, engine.skyHorizonColor.rgb, select(fogAmt, fogAmt * 0.30, isSkyCloud));
 
   // ACES Filmic Tone Mapping Curve (Cinematic contrast, deep shadow blacks, pristine highlights)
   let exposure = clamp(engine.exposure, 0.2, 3.0);

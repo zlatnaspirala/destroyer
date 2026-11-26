@@ -383,12 +383,102 @@ export class MixamoAnimations {
       [0.02, 0, -0.04], [0.02, 0, -0.04], [0.02, 0, -0.04], [0.02, 0, -0.04], [0.02, 0, -0.04],
     ]));
 
+    // --- 6. RAGDOLL AIRBORNE FLAIL CLIP (Wild tumbling limbs while launched through the air, 1.2s loop) ---
+    const ragAirTimes = [0.0, 0.3, 0.6, 0.9, 1.2];
+    const ragAirChannels: AnimationChannel[] = [];
+    pushIfValid(ragAirChannels, makeRotChannel(idx.hips, ragAirTimes, [
+      [-0.18, 0.25, 0.14], [0.14, -0.22, -0.18], [-0.15, 0.28, 0.20], [0.18, -0.18, -0.14], [-0.18, 0.25, 0.14],
+    ]));
+    pushIfValid(ragAirChannels, makeRotChannel(idx.spine1, ragAirTimes, [
+      [-0.36, -0.24, 0.22], [-0.12, 0.28, -0.24], [-0.38, -0.18, 0.26], [-0.15, 0.22, -0.18], [-0.36, -0.24, 0.22],
+    ]));
+    pushIfValid(ragAirChannels, makeRotChannel(idx.head, ragAirTimes, [
+      [-0.42, 0.35, -0.22], [0.22, -0.38, 0.26], [-0.35, 0.28, -0.28], [0.18, -0.30, 0.22], [-0.42, 0.35, -0.22],
+    ]));
+    pushIfValid(ragAirChannels, makeRotChannel(idx.lShoulder, ragAirTimes, [
+      [0, 0, 0.12], [0, 0, -0.08], [0, 0, 0.15], [0, 0, -0.06], [0, 0, 0.12],
+    ]));
+    pushIfValid(ragAirChannels, makeRotChannel(idx.rShoulder, ragAirTimes, [
+      [0, 0, -0.12], [0, 0, 0.08], [0, 0, -0.15], [0, 0, 0.06], [0, 0, -0.12],
+    ]));
+    pushIfValid(ragAirChannels, makeRotChannel(idx.lArm, ragAirTimes, [
+      [-0.95, 0.35, -0.18], [0.42, -0.25, -0.58], [-1.15, 0.22, -0.25], [0.28, -0.35, -0.45], [-0.95, 0.35, -0.18],
+    ]));
+    pushIfValid(ragAirChannels, makeRotChannel(idx.rArm, ragAirTimes, [
+      [0.35, -0.28, 0.52], [-1.05, -0.32, 0.18], [0.48, -0.20, 0.62], [-0.88, -0.28, 0.24], [0.35, -0.28, 0.52],
+    ]));
+    pushIfValid(ragAirChannels, makeRotChannel(idx.lForeArm, ragAirTimes, [
+      [0, -0.65, 0], [0, -1.25, 0], [0, -0.45, 0], [0, -1.15, 0], [0, -0.65, 0],
+    ]));
+    pushIfValid(ragAirChannels, makeRotChannel(idx.rForeArm, ragAirTimes, [
+      [0, 1.18, 0], [0, 0.52, 0], [0, 1.32, 0], [0, 0.68, 0], [0, 1.18, 0],
+    ]));
+    pushIfValid(ragAirChannels, makeRotChannel(idx.lUpLeg, ragAirTimes, [
+      [-0.82, 0.18, 0.34], [0.32, -0.12, 0.22], [-0.65, 0.24, 0.42], [0.18, -0.15, 0.28], [-0.82, 0.18, 0.34],
+    ]));
+    pushIfValid(ragAirChannels, makeRotChannel(idx.rUpLeg, ragAirTimes, [
+      [0.28, -0.15, -0.28], [-0.78, -0.22, -0.38], [0.38, -0.10, -0.24], [-0.62, -0.18, -0.42], [0.28, -0.15, -0.28],
+    ]));
+    pushIfValid(ragAirChannels, makeRotChannel(idx.lLeg, ragAirTimes, [
+      [1.15, 0, 0], [0.35, 0, 0], [1.28, 0, 0], [0.52, 0, 0], [1.15, 0, 0],
+    ]));
+    pushIfValid(ragAirChannels, makeRotChannel(idx.rLeg, ragAirTimes, [
+      [0.42, 0, 0], [1.22, 0, 0], [0.32, 0, 0], [1.12, 0, 0], [0.42, 0, 0],
+    ]));
+
+    // --- 7. RAGDOLL GROUND SPRAWL CLIP (Limp splayed posture draped across pavement, 1.6s loop) ---
+    const ragGroundTimes = [0.0, 0.55, 1.1, 1.6];
+    const ragGroundChannels: AnimationChannel[] = [];
+    pushIfValid(ragGroundChannels, makeRotChannel(idx.hips, ragGroundTimes, [
+      [0.08, 0.18, -0.12], [0.06, 0.22, -0.10], [0.10, 0.16, -0.14], [0.08, 0.18, -0.12],
+    ]));
+    pushIfValid(ragGroundChannels, makeRotChannel(idx.spine1, ragGroundTimes, [
+      [0.14, 0.24, -0.16], [0.10, 0.20, -0.14], [0.16, 0.26, -0.18], [0.14, 0.24, -0.16],
+    ]));
+    pushIfValid(ragGroundChannels, makeRotChannel(idx.head, ragGroundTimes, [
+      [0.24, -0.46, 0.28], [0.20, -0.40, 0.25], [0.26, -0.48, 0.30], [0.24, -0.46, 0.28],
+    ]));
+    pushIfValid(ragGroundChannels, makeRotChannel(idx.lShoulder, ragGroundTimes, [
+      [0, 0, 0.08], [0, 0, 0.10], [0, 0, 0.06], [0, 0, 0.08],
+    ]));
+    pushIfValid(ragGroundChannels, makeRotChannel(idx.rShoulder, ragGroundTimes, [
+      [0, 0, -0.06], [0, 0, -0.08], [0, 0, -0.05], [0, 0, -0.06],
+    ]));
+    // Left arm sprawled out sideways along ground; right arm draped crookedly
+    pushIfValid(ragGroundChannels, makeRotChannel(idx.lArm, ragGroundTimes, [
+      [-0.22, 0.18, -0.34], [-0.26, 0.14, -0.28], [-0.18, 0.22, -0.38], [-0.22, 0.18, -0.34],
+    ]));
+    pushIfValid(ragGroundChannels, makeRotChannel(idx.rArm, ragGroundTimes, [
+      [-0.52, -0.28, 0.68], [-0.46, -0.24, 0.62], [-0.56, -0.32, 0.72], [-0.52, -0.28, 0.68],
+    ]));
+    pushIfValid(ragGroundChannels, makeRotChannel(idx.lForeArm, ragGroundTimes, [
+      [0, -0.68, 0], [0, -0.58, 0], [0, -0.74, 0], [0, -0.68, 0],
+    ]));
+    pushIfValid(ragGroundChannels, makeRotChannel(idx.rForeArm, ragGroundTimes, [
+      [0, 1.18, 0], [0, 1.08, 0], [0, 1.24, 0], [0, 1.18, 0],
+    ]));
+    // Asymmetric relaxed splayed legs
+    pushIfValid(ragGroundChannels, makeRotChannel(idx.lUpLeg, ragGroundTimes, [
+      [-0.26, 0.14, 0.28], [-0.22, 0.10, 0.25], [-0.28, 0.16, 0.30], [-0.26, 0.14, 0.28],
+    ]));
+    pushIfValid(ragGroundChannels, makeRotChannel(idx.rUpLeg, ragGroundTimes, [
+      [0.14, -0.18, -0.32], [0.10, -0.14, -0.28], [0.16, -0.20, -0.34], [0.14, -0.18, -0.32],
+    ]));
+    pushIfValid(ragGroundChannels, makeRotChannel(idx.lLeg, ragGroundTimes, [
+      [0.62, 0, 0], [0.54, 0, 0], [0.68, 0, 0], [0.62, 0, 0],
+    ]));
+    pushIfValid(ragGroundChannels, makeRotChannel(idx.rLeg, ragGroundTimes, [
+      [0.26, 0, 0], [0.22, 0, 0], [0.30, 0, 0], [0.26, 0, 0],
+    ]));
+
     return [
       { name: 'Mixamo_Walk_Cycle', duration: 0.9, channels: walkChannels },
       { name: 'Mixamo_Idle_Cycle', duration: 2.4, channels: idleChannels },
       { name: 'Mixamo_Jump_Cycle', duration: 0.85, channels: jumpChannels },
       { name: 'Mixamo_Punch_Cycle', duration: 0.42, channels: punchChannels },
       { name: 'Mixamo_PhoneCall_Cycle', duration: 1.6, channels: phoneChannels },
+      { name: 'Mixamo_Ragdoll_Airborne', duration: 1.2, channels: ragAirChannels },
+      { name: 'Mixamo_Ragdoll_Ground', duration: 1.6, channels: ragGroundChannels },
     ];
   }
 

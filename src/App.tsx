@@ -92,6 +92,9 @@ export default function App() {
     policeNearestDistMeters: 0,
     policeEtaSeconds: 0,
     policeCallerInfo: '',
+    policeSpotted: false,
+    policeHideSecondsLeft: 0,
+    policeHideTotalSeconds: 0,
     cityCitizenCount: 0,
     cctvCameraCount: 0,
     bigCrimeActive: false,
@@ -113,6 +116,10 @@ export default function App() {
     socialWorkCollected: 0,
     socialWorkRequired: 5,
     garbageNearby: false,
+    trafficGridOverlay: true,
+    currentDistrict: 'Downtown Core',
+    stadiumScoreHome: 0,
+    stadiumScoreAway: 0,
   });
 
   // Touch & Pointer state for orbit controls
@@ -553,6 +560,16 @@ export default function App() {
                 availableAnimations={availableAnimations}
                 activeAnimationName={activeAnimationName}
                 activePlayerSource={activePlayerSource}
+                onUseCubicHero={async () => {
+                  if (engineRef.current) {
+                    await engineRef.current.loadCubicCustomPlayer();
+                    setSelectedEntityId(0);
+                    setAvailableAnimations(engineRef.current.getAvailableAnimations());
+                    setActiveAnimationName(engineRef.current.animController.getCurrentClipName());
+                    setActivePlayerSource(engineRef.current.activePlayerSourceLabel);
+                    setSceneVersion((v) => v + 1);
+                  }
+                }}
               />
             </div>
           </aside>
@@ -763,6 +780,13 @@ export default function App() {
                     engineRef.current.playerController.gunFireRequested = true;
                   }
                 }}
+                onToggleTrafficGrid={() => {
+                  if (engineRef.current) {
+                    engineRef.current.toggleTrafficGridOverlay();
+                    setStats({ ...engineRef.current.stats });
+                  }
+                }}
+                getMinimapSnapshot={() => engineRef.current?.getMinimapSnapshot() ?? null}
               />
 
               {/* Energy Bar Overlay (Discrete Gray Style) */}
