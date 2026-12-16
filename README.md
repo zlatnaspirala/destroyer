@@ -4,7 +4,13 @@
 
 Destroyer is created with google studio. I forces some stuff from begin like subgroups GPU feature etc.
 
-The default application scene remains the full **Destroyer Anarchy** 3D open-city WebGPU game (`src/engine/DestroyerEngine.ts`).
+The default application scene remains the full **Destroyer Anarchy** 3D open-city WebGPU game (`src/engine/DestroyerEngine.ts`). Engine can be reused for any other demo.
+
+
+
+<p align="center">
+  <img src="public/image.png" alt="Game play" width="612" />
+</p>
 
 ---
 
