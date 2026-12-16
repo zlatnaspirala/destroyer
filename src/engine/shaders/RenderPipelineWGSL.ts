@@ -484,8 +484,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     color = ambient + Lo + emissive;
 
-    // 1. Procedural HDR Bloom Glow
-    if (engine.bloomEnabled > 0.5) {
+    let hdrLinearPass = (camera.pad1 & 2u) != 0u;
+
+    // 1. Procedural HDR Bloom Glow (fallback when multi-pass HDR post-process is off)
+    if (!hdrLinearPass && engine.bloomEnabled > 0.5) {
       let luminance = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
       if (luminance > 1.0) {
         let bloomAmt = min(0.6, (luminance - 1.0) * 0.25);
@@ -501,22 +503,29 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
       color += engine.lightColor.rgb * shafts;
     }
 
-    // 3. Screen-Space Ground Reflection (SSR)
-    if (engine.ssrEnabled > 0.5 && N.y > 0.7) {
+    // 3. Legacy Analytical Ground Tint Fallback (disabled when real Z-buffer SSR pass runs)
+    if (!hdrLinearPass && engine.ssrEnabled > 0.5 && N.y > 0.7) {
       let reflectVec = reflect(-V, N);
       let refColor = albedo * 0.25 + engine.skyHorizonColor.rgb * 0.45 * max(0.0, reflectVec.y);
       color = mix(color, refColor, 0.3 * (1.0 - roughness) * metallic);
     }
   }
 
+  let hdrLinearMode = (camera.pad1 & 2u) != 0u;
+
   // 4. Crisp Light Atmospheric Distance Fog (starts far out at 95m..320m; gentle on high clouds)
   let fogDensity = clamp(engine.fogDensity, 0.0, 0.02);
   let fogAmt = clamp((1.0 - exp(-camDist * fogDensity)) * smoothstep(95.0, 320.0, camDist), 0.0, 0.34);
   color = mix(color, engine.skyHorizonColor.rgb, select(fogAmt, fogAmt * 0.30, isSkyCloud));
 
-  // ACES Filmic Tone Mapping Curve (Cinematic contrast, deep shadow blacks, pristine highlights)
   let exposure = clamp(engine.exposure, 0.2, 3.0);
   color = max(color * exposure, vec3<f32>(0.0));
+
+  if (hdrLinearMode) {
+    return vec4<f32>(color, 1.0);
+  }
+
+  // ACES Filmic Tone Mapping Curve (Cinematic contrast, deep shadow blacks, pristine highlights)
   let a = 2.51;
   let b = 0.03;
   let c = 2.43;

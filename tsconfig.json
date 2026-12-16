@@ -17,5 +17,5 @@
     "noFallthroughCasesInSwitch": true,
     "types": ["@webgpu/types", "node", "vite/client"]
   },
-  "include": ["src", "server.ts", "vite.config.ts"]
+  "include": ["src", "examples", "server.ts", "vite.config.ts"]
 }

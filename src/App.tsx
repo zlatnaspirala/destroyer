@@ -17,10 +17,10 @@ import { PWAStatusBanner } from './components/PWAInstallButton';
 import { SystemPanel } from './components/SystemPanel';
 import { ViewportHUD } from './components/ViewportHUD';
 import { DestroyerEngine, isMobileBrowser } from './engine/DestroyerEngine';
-import { VolumetricCubeDemo } from './engine/examples/VolumetricCubeDemo';
+import { VolumetricCubeDemo } from '../examples/VolumetricCubeDemo';
 import { Free3DAssetEntry } from './engine/loaders/FreeAssetCatalog';
 import { EngineStats } from './engine/core/Types';
-import { AlertTriangle, RefreshCw, Smartphone, Cpu, Sliders, Sun, Play, Pause, X } from 'lucide-react';
+import { AlertTriangle, RefreshCw, Smartphone, Cpu, Sliders, Sun, Play, Pause, X, Sparkles, Wind, Layers, Eye } from 'lucide-react';
 
 function resolveInitialScene(): ActiveSceneMode {
   if (typeof window === 'undefined') return 'destroyer';
@@ -39,6 +39,10 @@ export default function App() {
   const [activeScene, setActiveScene] = useState<ActiveSceneMode>(() => resolveInitialScene());
   const [demoCubeRotating, setDemoCubeRotating] = useState(true);
   const [demoVolumetricOn, setDemoVolumetricOn] = useState(true);
+  const [demoSsrOn, setDemoSsrOn] = useState(true);
+  const [demoBloomOn, setDemoBloomOn] = useState(true);
+  const [demoMotionBlurOn, setDemoMotionBlurOn] = useState(true);
+  const [demoFxaaOn, setDemoFxaaOn] = useState(true);
   const [demoFps, setDemoFps] = useState(60);
 
   // Main-view panel dock visibility
@@ -247,6 +251,10 @@ export default function App() {
               setDemoFps(s.fps);
               setDemoCubeRotating(s.cubeRotating);
               setDemoVolumetricOn(s.volumetricEnabled);
+              setDemoSsrOn(s.ssrEnabled);
+              setDemoBloomOn(s.bloomEnabled);
+              setDemoMotionBlurOn(s.motionBlurEnabled);
+              setDemoFxaaOn(s.fxaaEnabled);
             }
           };
 
@@ -267,6 +275,10 @@ export default function App() {
           demo.start();
           setDemoCubeRotating(demo.cubeRotating);
           setDemoVolumetricOn(demo.volumetricEnabled);
+          setDemoSsrOn(demo.ssrEnabled);
+          setDemoBloomOn(demo.bloomEnabled);
+          setDemoMotionBlurOn(demo.motionBlurEnabled);
+          setDemoFxaaOn(demo.fxaaEnabled);
           setIsEngineReady(true);
           setIsDeviceLost(false);
           isInitializingRef.current = false;
@@ -926,45 +938,108 @@ export default function App() {
             </>
           )}
 
-          {/* Minimal Volumetric Cube Example Overlay */}
+          {/* Minimal Volumetric Cube Example Overlay with Post-Processing Controls */}
           {isEngineReady && !isDeviceLost && activeScene === 'volumetric_cube' && (
-            <div className="absolute bottom-4 left-4 right-4 sm:right-auto z-20 flex flex-wrap items-center gap-2 bg-zinc-950/90 border border-zinc-800 rounded-xl px-3.5 py-2.5 shadow-xl text-xs max-w-lg">
-              <div className="mr-2">
-                <div className="font-bold text-white">Ground + Rotating Cube + Volumetric Light</div>
-                <div className="text-[11px] text-zinc-400">Drag to orbit · Scroll to zoom</div>
+            <div className="absolute bottom-4 left-4 right-4 sm:right-auto z-20 flex flex-col gap-2 bg-zinc-950/90 border border-zinc-800 rounded-xl px-3.5 py-2.5 shadow-xl text-xs max-w-2xl backdrop-blur-md">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-bold text-white">Ground + Rotating Cube + Volumetric Light</div>
+                  <div className="text-[11px] text-zinc-400">HDR Pipeline: Z-Buffer Reflection · Bloom · Motion Blur · FXAA · Drag to orbit</div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (demoRef.current) {
+                        setDemoCubeRotating(demoRef.current.toggleCubeRotation());
+                      }
+                    }}
+                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium border transition-colors ${
+                      demoCubeRotating
+                        ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-300'
+                        : 'bg-zinc-900 border-zinc-700 text-zinc-300'
+                    }`}
+                  >
+                    {demoCubeRotating ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                    <span>{demoCubeRotating ? 'Pause' : 'Spin'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (demoRef.current) {
+                        setDemoVolumetricOn(demoRef.current.toggleVolumetricLight());
+                      }
+                    }}
+                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium border transition-colors ${
+                      demoVolumetricOn
+                        ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
+                        : 'bg-zinc-900 border-zinc-700 text-zinc-300'
+                    }`}
+                  >
+                    <Sun className="w-3.5 h-3.5" />
+                    <span>Volumetric</span>
+                  </button>
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  if (demoRef.current) {
-                    setDemoCubeRotating(demoRef.current.toggleCubeRotation());
-                  }
-                }}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium border transition-colors ${
-                  demoCubeRotating
-                    ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-300'
-                    : 'bg-zinc-900 border-zinc-700 text-zinc-300'
-                }`}
-              >
-                {demoCubeRotating ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                <span>{demoCubeRotating ? 'Pause Cube' : 'Spin Cube'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (demoRef.current) {
-                    setDemoVolumetricOn(demoRef.current.toggleVolumetricLight());
-                  }
-                }}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium border transition-colors ${
-                  demoVolumetricOn
-                    ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
-                    : 'bg-zinc-900 border-zinc-700 text-zinc-300'
-                }`}
-              >
-                <Sun className="w-3.5 h-3.5" />
-                <span>{demoVolumetricOn ? 'Volumetric: ON' : 'Volumetric: OFF'}</span>
-              </button>
+
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-zinc-800/80">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (demoRef.current) setDemoSsrOn(demoRef.current.toggleSSR());
+                  }}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium border transition-colors ${
+                    demoSsrOn
+                      ? 'bg-sky-500/20 border-sky-500/50 text-sky-300'
+                      : 'bg-zinc-900 border-zinc-700 text-zinc-400'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>Z-Reflect</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (demoRef.current) setDemoBloomOn(demoRef.current.toggleBloom());
+                  }}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium border transition-colors ${
+                    demoBloomOn
+                      ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
+                      : 'bg-zinc-900 border-zinc-700 text-zinc-400'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>HDR Bloom</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (demoRef.current) setDemoMotionBlurOn(demoRef.current.toggleMotionBlur());
+                  }}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium border transition-colors ${
+                    demoMotionBlurOn
+                      ? 'bg-indigo-500/20 border-indigo-500/50 text-indigo-300'
+                      : 'bg-zinc-900 border-zinc-700 text-zinc-400'
+                  }`}
+                >
+                  <Wind className="w-3.5 h-3.5" />
+                  <span>Motion Blur</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (demoRef.current) setDemoFxaaOn(demoRef.current.toggleFXAA());
+                  }}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium border transition-colors ${
+                    demoFxaaOn
+                      ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                      : 'bg-zinc-900 border-zinc-700 text-zinc-400'
+                  }`}
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>FXAA</span>
+                </button>
+              </div>
             </div>
           )}
         </main>
