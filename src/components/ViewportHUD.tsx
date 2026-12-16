@@ -18,6 +18,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { EngineStats, MinimapSnapshot } from '../engine/core/Types';
+import { isMobileBrowser } from '../engine/DestroyerEngine';
 import { Minimap } from './Minimap';
 
 interface ViewportHUDProps {
@@ -43,6 +44,7 @@ interface ViewportHUDProps {
   onFireWeapon?: () => void;
   onToggleTrafficGrid?: () => void;
   getMinimapSnapshot?: () => MinimapSnapshot | null;
+  isMobile?: boolean;
 }
 
 const formatMmSs = (sec: number): string => {
@@ -74,6 +76,7 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
   onFireWeapon,
   onToggleTrafficGrid,
   getMinimapSnapshot,
+  isMobile = isMobileBrowser(),
 }) => {
   const totalMins = Math.round((stats.timeOfDayHours ?? 10.5) * 60) % (24 * 60);
   const hh = String(Math.floor(totalMins / 60)).padStart(2, '0');
@@ -94,9 +97,10 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
   const lastRunTriggerRef = useRef<number>(0);
   const lastPunchTriggerRef = useRef<number>(0);
   const isCoarsePointer =
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+    isMobile ||
+    (typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(hover: none) and (pointer: coarse)').matches);
 
   const triggerJumpImmediate = () => {
     lastJumpTriggerRef.current = performance.now();
@@ -175,9 +179,14 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
 
   return (
     <>
-      {/* Top Left: GPU Telemetry Card */}
-      <div className="absolute top-2 left-2 z-20 pointer-events-none flex flex-col gap-2 font-mono select-none">
-        <div className="bg-zinc-950/85 backdrop-blur-md border border-zinc-800/80 rounded-lg p-2 sm:p-2.5 shadow-2xl pointer-events-auto transition-all text-xs text-zinc-300 w-52 sm:w-60">
+      {/* Top Left: GPU Telemetry Card (Hidden on mobile browsers) */}
+      {!isMobile && (
+        <div className="absolute top-2 left-2 z-20 pointer-events-none flex flex-col gap-2 font-mono select-none">
+          <div
+            className={`border border-zinc-800/80 rounded-lg p-2 sm:p-2.5 shadow-2xl pointer-events-auto transition-all text-xs text-zinc-300 w-52 sm:w-60 ${
+              isCoarsePointer ? 'bg-zinc-950/95' : 'bg-zinc-950/85 backdrop-blur-md'
+            }`}
+          >
           <div className="flex items-center justify-between border-b border-zinc-800/70 pb-1.5 mb-1.5">
             <div className="flex items-center gap-1.5 text-cyan-400 font-semibold text-[11px] sm:text-xs">
               <Activity className="w-3.5 h-3.5 text-cyan-400 animate-pulse" />
@@ -249,54 +258,6 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
                     : stats.subgroupsSupported
                     ? 'STANDBY'
                     : 'UNSUPPORTED'}
-                </span>
-              </div>
-
-              <div
-                className="flex justify-between items-center text-zinc-400 pt-0.5 border-t border-zinc-800/60"
-                title="Smart Floor Culling renders only current floor ± 1 when inside a building"
-              >
-                <span>Floor Cull</span>
-                <span
-                  className={`px-1 rounded text-[9px] font-bold ${
-                    !stats.smartCullingEnabled
-                      ? 'bg-zinc-800 text-zinc-500'
-                      : stats.smartCullMode === 'INTERIOR'
-                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                      : 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
-                  }`}
-                >
-                  {!stats.smartCullingEnabled
-                    ? 'OFF'
-                    : stats.smartCullMode === 'INTERIOR'
-                    ? `F${stats.smartCullFloor} [${stats.smartCullMinFloor}-${stats.smartCullMaxFloor}]`
-                    : 'EXTERIOR'}
-                </span>
-              </div>
-
-              <div className="flex justify-between items-center text-zinc-400 pt-0.5 border-t border-zinc-800/60">
-                <span>Desk NPC</span>
-                <span
-                  className={`truncate max-w-[115px] text-[9px] font-semibold ${
-                    activeNpcSource.startsWith('GLB:') ? 'text-emerald-300' : 'text-zinc-400'
-                  }`}
-                  title={activeNpcSource}
-                >
-                  {activeNpcSource.replace(/^GLB:\s*/, '')}
-                </span>
-              </div>
-
-              <div className="flex justify-between items-center text-zinc-400 pt-0.5 border-t border-zinc-800/60">
-                <span>Citizens / CCTV</span>
-                <span className="text-zinc-200 font-semibold text-[10px]">
-                  {stats.cityCitizenCount} / {stats.cctvCameraCount}
-                </span>
-              </div>
-
-              <div className="flex justify-between items-center text-zinc-400 pt-0.5 border-t border-zinc-800/60">
-                <span>Police Patrols</span>
-                <span className={`font-semibold text-[10px] ${stats.bigCrimeActive ? 'text-rose-400' : 'text-sky-300'}`}>
-                  {stats.activePatrolCount} / 15 {stats.bigCrimeActive ? '(ALL)' : '(N+S)'}
                 </span>
               </div>
 
@@ -382,6 +343,7 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
           )}
         </div>
       </div>
+      )}
 
       {/* Top Right: 3rd Person Action Controls (Hidden during Arrest Escort/Transport/Paper) */}
       {!isCustodyLocked && stats.custodyStage !== 'RELEASE_PAPER' && (
@@ -408,6 +370,8 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
               className={`touch-none select-none flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-mono font-bold transition-all shadow-xl active:scale-95 ${
                 isRunning
                   ? 'bg-amber-500/90 hover:bg-amber-400 border-amber-300 text-zinc-950 shadow-amber-500/30'
+                  : isCoarsePointer
+                  ? 'bg-zinc-900/95 hover:bg-zinc-800 border-zinc-700 text-zinc-300'
                   : 'bg-zinc-900/90 hover:bg-zinc-800 border-zinc-700 text-zinc-300 backdrop-blur-md'
               }`}
               title="Toggle between Walking and Running mode (or hold SHIFT)"
@@ -434,7 +398,9 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
                   triggerPunchImmediate();
                 }
               }}
-              className="touch-none select-none flex items-center gap-1 px-3 py-1.5 rounded-lg border border-orange-500/50 bg-orange-950/80 hover:bg-orange-900/80 text-orange-300 text-xs font-mono font-bold transition-all shadow-xl active:scale-95 backdrop-blur-md"
+              className={`touch-none select-none flex items-center gap-1 px-3 py-1.5 rounded-lg border border-orange-500/50 hover:bg-orange-900/80 text-orange-300 text-xs font-mono font-bold transition-all shadow-xl active:scale-95 ${
+                isCoarsePointer ? 'bg-orange-950/95' : 'bg-orange-950/80 backdrop-blur-md'
+              }`}
               title="Punch moveable crates and barrels in front of player (Key F)"
             >
               <span>PUNCH</span>
@@ -459,7 +425,9 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
                   triggerJumpImmediate();
                 }
               }}
-              className="touch-none select-none flex items-center gap-1 px-3 py-1.5 rounded-lg border border-cyan-500/50 bg-cyan-950/80 hover:bg-cyan-900/80 text-cyan-300 text-xs font-mono font-bold transition-all shadow-xl active:scale-95 backdrop-blur-md"
+              className={`touch-none select-none flex items-center gap-1 px-3 py-1.5 rounded-lg border border-cyan-500/50 hover:bg-cyan-900/80 text-cyan-300 text-xs font-mono font-bold transition-all shadow-xl active:scale-95 ${
+                isCoarsePointer ? 'bg-cyan-950/95' : 'bg-cyan-950/80 backdrop-blur-md'
+              }`}
               title="Perform Jump with character animation"
             >
               <span>JUMP</span>
@@ -474,7 +442,9 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
                   e.stopPropagation();
                   if (onFireWeapon) onFireWeapon();
                 }}
-                className="touch-none select-none flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-500/60 bg-rose-950/85 hover:bg-rose-900/85 text-rose-200 text-xs font-mono font-bold transition-all shadow-xl active:scale-95 backdrop-blur-md"
+                className={`touch-none select-none flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-500/60 hover:bg-rose-900/85 text-rose-200 text-xs font-mono font-bold transition-all shadow-xl active:scale-95 ${
+                  isCoarsePointer ? 'bg-rose-950/95' : 'bg-rose-950/85 backdrop-blur-md'
+                }`}
                 title="Fire equipped pistol (Key G)"
               >
                 <span>SHOOT ({stats.weaponAmmo})</span>
@@ -504,7 +474,11 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
 
           {/* Probation Community Service Tracker */}
           {stats.socialWorkActive && (
-            <div className="bg-emerald-950/90 border border-emerald-500/60 rounded-lg px-3 py-1 text-[11px] font-mono text-emerald-200 shadow-lg backdrop-blur-md pointer-events-none">
+            <div
+              className={`border border-emerald-500/60 rounded-lg px-3 py-1 text-[11px] font-mono text-emerald-200 shadow-lg pointer-events-none ${
+                isCoarsePointer ? 'bg-emerald-950/95' : 'bg-emerald-950/90 backdrop-blur-md'
+              }`}
+            >
               PROBATION CLEANUP: <strong>{stats.socialWorkCollected}/{stats.socialWorkRequired}</strong> PERIPHERY GARBAGE
             </div>
           )}
@@ -523,7 +497,11 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
 
       {/* Custody Cinematic Lock Banner / Release Paper Modal / Real Cell / Vehicle / Garbage Prompts */}
       {isCustodyLocked ? (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-40 pointer-events-none flex items-center gap-3 bg-zinc-950/95 border-2 border-sky-400/85 rounded-xl px-5 py-3 shadow-2xl font-mono text-xs backdrop-blur-md max-w-lg w-[92%] sm:w-auto">
+        <div
+          className={`absolute top-16 left-1/2 -translate-x-1/2 z-40 pointer-events-none flex items-center gap-3 bg-zinc-950/95 border-2 border-sky-400/85 rounded-xl px-5 py-3 shadow-2xl font-mono text-xs max-w-lg w-[92%] sm:w-auto ${
+            isCoarsePointer ? '' : 'backdrop-blur-md'
+          }`}
+        >
           <ShieldAlert className="w-5 h-5 text-sky-400 animate-pulse shrink-0" />
           <div>
             <div className="font-bold text-sky-300 tracking-wide">
@@ -544,7 +522,9 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
       ) : stats.custodyStage === 'RELEASE_PAPER' ? (
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          className="absolute inset-0 z-50 flex items-center justify-center bg-zinc-950/70 backdrop-blur-sm p-4 pointer-events-auto"
+          className={`absolute inset-0 z-50 flex items-center justify-center p-4 pointer-events-auto ${
+            isCoarsePointer ? 'bg-zinc-950/85' : 'bg-zinc-950/70 backdrop-blur-sm'
+          }`}
         >
           <div className="max-w-md w-full bg-stone-100 text-zinc-900 rounded-xl border-2 border-zinc-400 shadow-2xl p-5 font-mono text-xs">
             <div className="border-b-2 border-zinc-800 pb-2 mb-3 flex items-start justify-between gap-2">
@@ -596,7 +576,11 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
           </div>
         </div>
       ) : stats.isJailed ? (
-        <div className="absolute top-28 left-1/2 -translate-x-1/2 z-40 pointer-events-auto flex flex-col sm:flex-row items-center gap-3 bg-zinc-950/95 border-2 border-rose-500/80 rounded-xl px-4 py-3 shadow-2xl font-mono text-xs backdrop-blur-md max-w-xl w-[92%] sm:w-auto">
+        <div
+          className={`absolute top-28 left-1/2 -translate-x-1/2 z-40 pointer-events-auto flex flex-col sm:flex-row items-center gap-3 bg-zinc-950/95 border-2 border-rose-500/80 rounded-xl px-4 py-3 shadow-2xl font-mono text-xs max-w-xl w-[92%] sm:w-auto ${
+            isCoarsePointer ? '' : 'backdrop-blur-md'
+          }`}
+        >
           <ShieldAlert className="w-5 h-5 text-rose-400 animate-pulse shrink-0" />
           <div className="flex-1 text-center sm:text-left">
             <div className="font-bold text-rose-300 tracking-wide">JAILED · CITY 0 POLICE STATION PRISON</div>
@@ -619,7 +603,11 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
           )}
         </div>
       ) : stats.isDriving ? (
-        <div className="absolute bottom-14 left-1/2 -translate-x-1/2 z-20 pointer-events-auto flex items-center gap-3 bg-zinc-950/90 border border-emerald-500/60 rounded-full px-4 py-1.5 shadow-2xl text-xs font-mono text-zinc-100 backdrop-blur-md">
+        <div
+          className={`absolute bottom-14 left-1/2 -translate-x-1/2 z-20 pointer-events-auto flex items-center gap-3 border border-emerald-500/60 rounded-full px-4 py-1.5 shadow-2xl text-xs font-mono text-zinc-100 ${
+            isCoarsePointer ? 'bg-zinc-950/95' : 'bg-zinc-950/90 backdrop-blur-md'
+          }`}
+        >
           <Car className="w-4 h-4 text-emerald-400 shrink-0" />
           <span className="font-bold text-emerald-300">{stats.vehicleSpeedKmh} KM/H</span>
           <span className="text-zinc-600">|</span>
@@ -645,7 +633,11 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
           </button>
         </div>
       ) : stats.garbageNearby ? (
-        <div className="absolute bottom-14 left-1/2 -translate-x-1/2 z-20 pointer-events-auto flex items-center gap-2.5 bg-zinc-950/92 border border-amber-400/75 rounded-full px-4 py-1.5 shadow-2xl text-xs font-mono text-amber-100 backdrop-blur-md">
+        <div
+          className={`absolute bottom-14 left-1/2 -translate-x-1/2 z-20 pointer-events-auto flex items-center gap-2.5 border border-amber-400/75 rounded-full px-4 py-1.5 shadow-2xl text-xs font-mono text-amber-100 ${
+            isCoarsePointer ? 'bg-zinc-950/95' : 'bg-zinc-950/92 backdrop-blur-md'
+          }`}
+        >
           <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
           <span className="font-bold text-amber-300">STREET GARBAGE</span>
           <button
@@ -657,7 +649,11 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
           </button>
         </div>
       ) : stats.gunShopNearby ? (
-        <div className="absolute bottom-14 left-1/2 -translate-x-1/2 z-20 pointer-events-auto flex items-center gap-2.5 bg-zinc-950/92 border border-rose-400/75 rounded-full px-4 py-1.5 shadow-2xl text-xs font-mono text-rose-100 backdrop-blur-md">
+        <div
+          className={`absolute bottom-14 left-1/2 -translate-x-1/2 z-20 pointer-events-auto flex items-center gap-2.5 border border-rose-400/75 rounded-full px-4 py-1.5 shadow-2xl text-xs font-mono text-rose-100 ${
+            isCoarsePointer ? 'bg-zinc-950/95' : 'bg-zinc-950/92 backdrop-blur-md'
+          }`}
+        >
           <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
           <span className="font-bold text-rose-300">DOWNTOWN GUN SHOP</span>
           <button
@@ -669,7 +665,11 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
           </button>
         </div>
       ) : stats.nearbyVehicleName ? (
-        <div className="absolute bottom-14 left-1/2 -translate-x-1/2 z-20 pointer-events-auto flex items-center gap-2.5 bg-emerald-950/90 border border-emerald-400/70 rounded-full px-4 py-1.5 shadow-2xl text-xs font-mono text-emerald-100 backdrop-blur-md">
+        <div
+          className={`absolute bottom-14 left-1/2 -translate-x-1/2 z-20 pointer-events-auto flex items-center gap-2.5 border border-emerald-400/70 rounded-full px-4 py-1.5 shadow-2xl text-xs font-mono text-emerald-100 ${
+            isCoarsePointer ? 'bg-emerald-950/95' : 'bg-emerald-950/90 backdrop-blur-md'
+          }`}
+        >
           <Car className="w-4 h-4 text-emerald-400 animate-pulse shrink-0" />
           <span className="hidden sm:inline text-emerald-200">{stats.nearbyVehicleName}</span>
           <span
@@ -691,16 +691,24 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
             ENTER CAR [E]
           </button>
         </div>
-      ) : (
-        <div className="absolute bottom-16 left-1/2 -translate-x-1/2 z-20 pointer-events-none flex items-center gap-2 bg-amber-950/80 border border-amber-500/60 rounded-full px-4 py-1.5 shadow-2xl text-xs font-mono text-amber-200 backdrop-blur-md">
+      ) : !isMobile ? (
+        <div
+          className={`absolute bottom-16 left-1/2 -translate-x-1/2 z-20 pointer-events-none flex items-center gap-2 border border-amber-500/60 rounded-full px-4 py-1.5 shadow-2xl text-xs font-mono text-amber-200 ${
+            isCoarsePointer ? 'bg-amber-950/95' : 'bg-amber-950/80 backdrop-blur-md'
+          }`}
+        >
           <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
           <span><strong className="text-white bg-amber-500/30 px-1.5 py-0.5 rounded border border-amber-400/50">E</strong> or <strong className="text-white bg-amber-500/30 px-1.5 py-0.5 rounded border border-amber-400/50">0-9</strong>: Press 3D Scene Elevator Buttons</span>
         </div>
-      )}
+      ) : null}
 
       {/* First Police Strike Slowed Alert */}
       {stats.custodyStage === 'SLOWED' && !isCustodyLocked && !stats.isJailed && (
-        <div className="absolute top-28 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex items-center gap-2.5 bg-zinc-950/95 border-2 border-amber-400 rounded-xl px-4 py-2 shadow-2xl font-mono text-xs backdrop-blur-md animate-pulse">
+        <div
+          className={`absolute top-28 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex items-center gap-2.5 bg-zinc-950/95 border-2 border-amber-400 rounded-xl px-4 py-2 shadow-2xl font-mono text-xs animate-pulse ${
+            isCoarsePointer ? '' : 'backdrop-blur-md'
+          }`}
+        >
           <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
           <span className="font-bold text-amber-200">
             POLICE FIRST PUNCH · MOVEMENT SLOWED — OFFICER TAKING INTO CUSTODY
@@ -710,7 +718,11 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
 
       {/* Police Car Blocking Siren Countdown Alert */}
       {stats.policeSirenWarningActive && !stats.isJailed && !isCustodyLocked && (
-        <div className="absolute top-24 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex items-center gap-2.5 bg-zinc-950/95 border-2 border-sky-400 rounded-xl px-4 py-2 shadow-2xl font-mono text-xs backdrop-blur-md animate-pulse">
+        <div
+          className={`absolute top-24 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex items-center gap-2.5 bg-zinc-950/95 border-2 border-sky-400 rounded-xl px-4 py-2 shadow-2xl font-mono text-xs animate-pulse ${
+            isCoarsePointer ? '' : 'backdrop-blur-md'
+          }`}
+        >
           <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
           <span className="font-bold text-amber-300">
             POLICE SIREN: STEP ASIDE FROM CRUISER — OFFICER DEPLOY IN{' '}
@@ -726,7 +738,11 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
         const hideRemSecs = hideSecs % 60;
         const hideTimerStr = `${String(hideMins).padStart(2, '0')}:${String(hideRemSecs).padStart(2, '0')}`;
         return (
-          <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex flex-wrap items-center justify-center gap-2.5 bg-zinc-950/92 border border-rose-500/70 rounded-xl px-3.5 py-2 shadow-2xl font-mono text-xs backdrop-blur-md">
+          <div
+            className={`absolute top-14 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex flex-wrap items-center justify-center gap-2.5 border border-rose-500/70 rounded-xl px-3.5 py-2 shadow-2xl font-mono text-xs ${
+              isCoarsePointer ? 'bg-zinc-950/95' : 'bg-zinc-950/92 backdrop-blur-md'
+            }`}
+          >
             <div className="flex items-center gap-1.5 text-rose-400 font-bold animate-pulse">
               <ShieldAlert className="w-4 h-4 text-rose-400" />
               <span>{stats.bigCrimeActive ? 'BIG CRIME · WANTED' : '911 DISPATCH'}</span>
@@ -775,7 +791,9 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
               onTouchMove={handleTouchMove}
               onTouchEnd={handleTouchEnd}
               onTouchCancel={handleTouchEnd}
-              className="w-32 h-32 rounded-full bg-zinc-950/70 border-2 border-cyan-500/40 backdrop-blur-md flex items-center justify-center relative shadow-2xl touch-none"
+              className={`w-32 h-32 rounded-full border-2 border-cyan-500/40 flex items-center justify-center relative shadow-2xl touch-none ${
+                isCoarsePointer ? 'bg-zinc-950/85' : 'bg-zinc-950/70 backdrop-blur-md'
+              }`}
             >
               <div className="w-12 h-12 rounded-full bg-cyan-500/20 border border-cyan-400/60" />
               <div
@@ -814,6 +832,8 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
           className={`touch-none select-none w-14 h-14 rounded-full border-2 flex items-center justify-center font-bold text-xs uppercase shadow-2xl transition-all active:scale-95 ${
             isRunning
               ? 'bg-amber-500 border-amber-300 text-zinc-950 shadow-amber-500/50'
+              : isCoarsePointer
+              ? 'bg-zinc-950/90 border-zinc-700 text-zinc-300'
               : 'bg-zinc-950/80 border-zinc-700 text-zinc-300 backdrop-blur-md'
           }`}
         >
@@ -831,7 +851,9 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
             onClick={() => {
               if (onToggleVehicleEntry) onToggleVehicleEntry();
             }}
-            className="touch-none select-none w-14 h-14 rounded-full border-2 border-rose-400 bg-rose-500/85 text-white active:scale-90 font-bold text-[11px] uppercase shadow-2xl shadow-rose-500/50 backdrop-blur-md flex items-center justify-center transition-all"
+            className={`touch-none select-none w-14 h-14 rounded-full border-2 border-rose-400 text-white active:scale-90 font-bold text-[11px] uppercase shadow-2xl shadow-rose-500/50 flex items-center justify-center transition-all ${
+              isCoarsePointer ? 'bg-rose-600/95' : 'bg-rose-500/85 backdrop-blur-md'
+            }`}
           >
             EXIT
           </button>
@@ -853,7 +875,9 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
                 triggerPunchImmediate();
               }
             }}
-            className="touch-none select-none w-14 h-14 rounded-full border-2 border-orange-400 bg-orange-500/85 text-zinc-950 active:scale-90 font-bold text-xs uppercase shadow-2xl shadow-orange-500/50 backdrop-blur-md flex items-center justify-center transition-all"
+            className={`touch-none select-none w-14 h-14 rounded-full border-2 border-orange-400 text-zinc-950 active:scale-90 font-bold text-xs uppercase shadow-2xl shadow-orange-500/50 flex items-center justify-center transition-all ${
+              isCoarsePointer ? 'bg-orange-500/95' : 'bg-orange-500/85 backdrop-blur-md'
+            }`}
           >
             PUNCH
           </button>
@@ -877,7 +901,9 @@ export const ViewportHUD: React.FC<ViewportHUDProps> = ({
               triggerJumpImmediate();
             }
           }}
-          className="touch-none select-none w-16 h-16 rounded-full border-2 border-cyan-400 bg-cyan-500/80 text-zinc-950 active:scale-90 font-bold text-xs uppercase shadow-2xl shadow-cyan-500/50 backdrop-blur-md flex items-center justify-center transition-all"
+          className={`touch-none select-none w-16 h-16 rounded-full border-2 border-cyan-400 text-zinc-950 active:scale-90 font-bold text-xs uppercase shadow-2xl shadow-cyan-500/50 flex items-center justify-center transition-all ${
+            isCoarsePointer ? 'bg-cyan-500/95' : 'bg-cyan-500/80 backdrop-blur-md'
+          }`}
         >
           {stats.isDriving ? 'BRAKE' : 'JUMP'}
         </button>

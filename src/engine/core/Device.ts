@@ -172,6 +172,11 @@ export class DeviceManager {
     this.hasSubgroups = preferSubgroups && device.features.has('subgroups' as GPUFeatureName);
     this.presentationFormat = navigator.gpu.getPreferredCanvasFormat();
 
+    device.addEventListener('uncapturederror', (event: Event) => {
+      const gpuErr = (event as GPUUncapturedErrorEvent).error;
+      console.error('[WebGPU Uncaptured Error]:', gpuErr?.message || gpuErr);
+    });
+
     // Listen to device loss
     device.lost.then((info) => {
       console.warn(`[WebGPU Device Lost]: reason=${info.reason}, message=${info.message}`);

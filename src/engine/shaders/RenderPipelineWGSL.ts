@@ -220,10 +220,16 @@ fn calculateShadow(worldPos: vec3<f32>, normal: vec3<f32>) -> f32 {
 
   let cosTheta = max(dot(normal, -safeNormalize(engine.lightDir.xyz)), 0.0);
   let bias = max(0.0035 * (1.0 - cosTheta), 0.001);
-  var shadow = 0.0;
-  let texelSize = vec2<f32>(1.0 / 1024.0, 1.0 / 1024.0);
   let clampedUV = clamp(shadowUV, vec2<f32>(0.001), vec2<f32>(0.999));
   let sampleDepth = clamp(currentDepth - bias, 0.0, 1.0);
+
+  // Mobile fast path: single hardware-filtered shadow sample instead of 9-tap PCF
+  if ((camera.pad1 & 1u) != 0u) {
+    return textureSampleCompareLevel(shadowMap, shadowSampler, clampedUV, sampleDepth);
+  }
+
+  var shadow = 0.0;
+  let texelSize = vec2<f32>(1.0 / 1024.0, 1.0 / 1024.0);
 
   for (var x = -1; x <= 1; x++) {
     for (var y = -1; y <= 1; y++) {
@@ -238,23 +244,24 @@ fn sampleStaticLaneArrow(fwd: f32, lat: f32) -> f32 {
   if (abs(fwd) > 1.35 || abs(lat) > 0.65) {
     return 0.0;
   }
-  let inShaft = smoothstep(0.035, 0.0, max(abs(fwd + 0.45) - 0.70, abs(lat) - 0.11));
+  let inShaft = 1.0 - smoothstep(0.0, 0.035, max(abs(fwd + 0.45) - 0.70, abs(lat) - 0.11));
   var inHead = 0.0;
   if (fwd > 0.15 && fwd < 1.12) {
     let halfW = (1.08 - fwd) * 0.54;
-    inHead = smoothstep(0.035, 0.0, abs(lat) - halfW) * smoothstep(0.15, 0.21, fwd) * smoothstep(1.11, 1.05, fwd);
+    inHead = (1.0 - smoothstep(0.0, 0.035, abs(lat) - halfW)) * smoothstep(0.15, 0.21, fwd) * (1.0 - smoothstep(1.05, 1.11, fwd));
   }
   return clamp(max(inShaft, inHead), 0.0, 1.0);
 }
 
 fn evaluateMandatoryRoadArrow(worldXZ: vec2<f32>, camDist: f32) -> f32 {
-  let fade = clamp(1.0 - camDist / 145.0, 0.0, 1.0);
+  let maxFadeDist = select(145.0, 72.0, (camera.pad1 & 1u) != 0u);
+  let fade = clamp(1.0 - camDist / maxFadeDist, 0.0, 1.0);
   if (fade <= 0.01) {
     return 0.0;
   }
 
-  let ewAves = array<f32, 7>(-174.0, -104.0, -34.0, 34.0, 104.0, 174.0, 244.0);
-  let nsStreets = array<f32, 9>(-224.0, -160.0, -96.0, -32.0, 30.0, 96.0, 160.0, 224.0, 288.0);
+  var ewAves = array<f32, 7>(-174.0, -104.0, -34.0, 34.0, 104.0, 174.0, 244.0);
+  var nsStreets = array<f32, 9>(-224.0, -160.0, -96.0, -32.0, 30.0, 96.0, 160.0, 224.0, 288.0);
 
   var minAvDist = 999.0;
   var nearestAv = 0.0;
@@ -327,8 +334,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(vec3<f32>(mat.roughness), 1.0);
   }
 
+  let fastMode = (camera.pad1 & 1u) != 0u;
+  let camVec = camera.camPos.xyz - in.worldPos;
+  let camDist = length(camVec);
   let N = safeNormalize(in.worldNormal);
-  let V = safeNormalize(camera.camPos.xyz - in.worldPos);
+  let V = select(vec3<f32>(0.0, 1.0, 0.0), camVec / camDist, camDist >= 0.0001);
   let L = safeNormalize(-engine.lightDir.xyz);
   let H = safeNormalize(V + L);
   let NdotL = max(dot(N, L), 0.0);
@@ -356,12 +366,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
   if (isGroundGrid) {
     // 1. Urban Ground & Subtle Modular District Grid
     let floorCoord = in.worldPos.xz * 0.25;
-    let distToCam = length(camera.camPos.xyz - in.worldPos);
-    let fade = clamp(1.0 - distToCam / 140.0, 0.0, 1.0);
+    let fade = clamp(1.0 - camDist / 140.0, 0.0, 1.0);
 
     let tileF = fract(floorCoord);
     let tileEdge = min(min(tileF.x, 1.0 - tileF.x), min(tileF.y, 1.0 - tileF.y));
-    let isGroove = smoothstep(0.05, 0.01, tileEdge) * fade;
+    let isGroove = (1.0 - smoothstep(0.01, 0.05, tileEdge)) * fade;
 
     let tileId = floor(floorCoord);
     let tileHash = fract(sin(tileId.x * 37.1 + tileId.y * 53.7) * 43758.5453);
@@ -371,15 +380,17 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     roughness = 0.88;
     metallic = 0.05;
   } else if (isAsphaltRoad) {
-    // 1b. Crisp Granular Urban Asphalt Street Surface
-    let roadGrain = fract(sin(floor(in.worldPos.x * 18.0) * 12.9898 + floor(in.worldPos.z * 18.0) * 78.233) * 43758.5453);
+    // 1b. Crisp Granular Urban Asphalt Street Surface (skip distant noise on mobile)
+    var roadGrain = 0.5;
+    if (!fastMode || camDist <= 45.0) {
+      roadGrain = fract(sin(floor(in.worldPos.x * 18.0) * 12.9898 + floor(in.worldPos.z * 18.0) * 78.233) * 43758.5453);
+    }
     let speckle = (roadGrain - 0.5) * 0.03;
     albedo = clamp(mat.baseColor.rgb + vec3<f32>(speckle), vec3<f32>(0.03), vec3<f32>(0.25));
     roughness = clamp(mat.roughness + speckle * 0.4, 0.75, 0.96);
     metallic = 0.02;
 
     if (engine.trafficGridOverlay > 0.5) {
-      let camDist = length(camera.camPos.xyz - in.worldPos);
       let arrowMask = evaluateMandatoryRoadArrow(in.worldPos.xz, camDist);
       if (arrowMask > 0.005) {
         let paintColor = vec3<f32>(0.78, 0.79, 0.76) * (0.90 + roadGrain * 0.18);
@@ -485,8 +496,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // 2. Volumetric Scattering Light Shafts (God Rays)
     let volumetricActive = engine.lightDir.w;
     if (volumetricActive > 0.5) {
-      let viewDir = normalize(camera.camPos.xyz - in.worldPos);
-      let dotLV = max(dot(L, viewDir), 0.0);
+      let dotLV = max(dot(L, V), 0.0);
       let shafts = pow(dotLV, 16.0) * 0.18;
       color += engine.lightColor.rgb * shafts;
     }
@@ -500,7 +510,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
   }
 
   // 4. Crisp Light Atmospheric Distance Fog (starts far out at 95m..320m; gentle on high clouds)
-  let camDist = length(camera.camPos.xyz - in.worldPos);
   let fogDensity = clamp(engine.fogDensity, 0.0, 0.02);
   let fogAmt = clamp((1.0 - exp(-camDist * fogDensity)) * smoothstep(95.0, 320.0, camDist), 0.0, 0.34);
   color = mix(color, engine.skyHorizonColor.rgb, select(fogAmt, fogAmt * 0.30, isSkyCloud));
@@ -519,6 +528,33 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
   color = pow(color, vec3<f32>(1.0 / 2.2));
 
   return vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+
+@fragment
+fn fs_volumetric(in: VertexOutput) -> @location(0) vec4<f32> {
+  let mat = materials[in.materialId];
+  let camVec = camera.camPos.xyz - in.worldPos;
+  let camDist = length(camVec);
+  let V = select(vec3<f32>(0.0, 1.0, 0.0), camVec / camDist, camDist >= 0.0001);
+  let N = safeNormalize(in.worldNormal);
+
+  // Soft view-dependent Fresnel edge attenuation so the light cone has smooth feathered boundaries
+  let edgeFade = pow(clamp(abs(dot(N, V)), 0.0, 1.0), 1.65);
+
+  // Smooth axial falloff from upper emitter (uv.y = 0) down toward ground base (uv.y = 1)
+  let vCoord = clamp(in.uv.y, 0.0, 1.0);
+  let axialFade = pow(1.0 - vCoord, 1.35) * smoothstep(0.0, 0.06, vCoord);
+
+  // Subtle animated volumetric light shafts / dust shimmer
+  let rayAngle = in.uv.x * 6.2831853;
+  let rayWave = 0.82 + 0.18 * sin(rayAngle * 5.0 + engine.time * 0.9) * cos(rayAngle * 3.0 - engine.time * 0.6);
+  let dustWave = 0.90 + 0.10 * sin(in.worldPos.y * 1.4 - engine.time * 1.3 + rayAngle * 2.0);
+
+  let intensity = clamp(mat.emissiveColor.a, 0.25, 4.0) * (0.45 + 0.55 * clamp(engine.lightColor.a, 0.2, 2.5));
+  let beamAlpha = clamp(edgeFade * axialFade * rayWave * dustWave * 0.34, 0.0, 0.62);
+  let beamColor = mat.emissiveColor.rgb * intensity;
+
+  return vec4<f32>(beamColor, beamAlpha);
 }
 `;
 

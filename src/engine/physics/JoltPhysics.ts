@@ -37,6 +37,8 @@ export interface MoveableObject {
   mass: number;
   restitution: number;
   colliderId: string;
+  sleeping?: boolean;
+  needsMatrixSync?: boolean;
 }
 
 export interface NPCPunchTarget {
@@ -60,6 +62,7 @@ export class JoltPhysics {
   public static readonly maxStepHeight = 0.55; // Auto stair-step climb height
   public colliders: Map<string, BoxCollider> = new Map();
   private colliderList: BoxCollider[] = [];
+  private wallColliders: BoxCollider[] = [];
 
   // Dynamic state
   public elevatorY = 0.15; // Elevator platform top Y
@@ -116,9 +119,25 @@ export class JoltPhysics {
     hitPropName: '',
   };
 
+  private isWallCollider(col: BoxCollider): boolean {
+    if (col.isTrigger || col.id === 'ground_slab' || col.category === 'prop') return false;
+    if (col.id.startsWith('veh_col_')) return false;
+    return col.category === 'wall' || (col.category === 'floor' && col.center[1] + col.size[1] > 0.45);
+  }
+
   public setColliderTrigger(id: string, isTrigger: boolean): void {
     const col = this.colliders.get(id);
-    if (col) col.isTrigger = isTrigger;
+    if (!col || col.isTrigger === isTrigger) return;
+    col.isTrigger = isTrigger;
+    const shouldBeWall = this.isWallCollider(col);
+    const existingIdx = this.wallColliders.indexOf(col);
+    if (shouldBeWall && existingIdx < 0) {
+      this.wallColliders.push(col);
+    } else if (!shouldBeWall && existingIdx >= 0) {
+      const last = this.wallColliders.length - 1;
+      if (existingIdx !== last) this.wallColliders[existingIdx] = this.wallColliders[last];
+      this.wallColliders.pop();
+    }
   }
 
   constructor() {
@@ -128,15 +147,37 @@ export class JoltPhysics {
   public addBoxCollider(collider: BoxCollider): void {
     const existed = this.colliders.has(collider.id);
     this.colliders.set(collider.id, collider);
+    const shouldBeWall = this.isWallCollider(collider);
     if (existed) {
       for (let i = 0; i < this.colliderList.length; i++) {
         if (this.colliderList[i].id === collider.id) {
           this.colliderList[i] = collider;
-          return;
+          break;
         }
       }
+      let foundWall = false;
+      for (let i = 0; i < this.wallColliders.length; i++) {
+        if (this.wallColliders[i].id === collider.id) {
+          if (shouldBeWall) {
+            this.wallColliders[i] = collider;
+          } else {
+            const last = this.wallColliders.length - 1;
+            if (i !== last) this.wallColliders[i] = this.wallColliders[last];
+            this.wallColliders.pop();
+          }
+          foundWall = true;
+          break;
+        }
+      }
+      if (!foundWall && shouldBeWall) {
+        this.wallColliders.push(collider);
+      }
+      return;
     }
     this.colliderList.push(collider);
+    if (shouldBeWall) {
+      this.wallColliders.push(collider);
+    }
   }
 
   public removeBoxCollider(id: string): void {
@@ -146,6 +187,14 @@ export class JoltPhysics {
         const last = this.colliderList.length - 1;
         if (i !== last) this.colliderList[i] = this.colliderList[last];
         this.colliderList.pop();
+        break;
+      }
+    }
+    for (let i = 0; i < this.wallColliders.length; i++) {
+      if (this.wallColliders[i].id === id) {
+        const last = this.wallColliders.length - 1;
+        if (i !== last) this.wallColliders[i] = this.wallColliders[last];
+        this.wallColliders.pop();
         return;
       }
     }
@@ -188,6 +237,8 @@ export class JoltPhysics {
       mass: params.mass ?? 1.0,
       restitution: params.restitution ?? 0.35,
       colliderId,
+      sleeping: false,
+      needsMatrixSync: true,
     };
     this.moveableObjects.push(obj);
     this.propColliderLookup.set(colliderId, obj);
@@ -210,6 +261,7 @@ export class JoltPhysics {
   public clear(): void {
     this.colliders.clear();
     this.colliderList.length = 0;
+    this.wallColliders.length = 0;
     this.moveableObjects.length = 0;
     this.propColliderLookup.clear();
     this.vehicles.length = 0;
@@ -455,6 +507,19 @@ export class JoltPhysics {
         obj.angularVelY += (crossY * 8.0 + (Math.random() - 0.5) * 3.5) * invMass;
         obj.tiltX = -(pushZ / pLen) * 0.26;
         obj.tiltZ = (pushX / pLen) * 0.26;
+        obj.sleeping = false;
+        obj.needsMatrixSync = true;
+
+        // Wake any sleeping props stacked directly above this prop
+        for (let k = 0; k < this.moveableObjects.length; k++) {
+          const other = this.moveableObjects[k];
+          if (other !== obj && other.sleeping && other.position[1] > obj.position[1]) {
+            if (Math.abs(other.position[0] - obj.position[0]) < 1.2 && Math.abs(other.position[2] - obj.position[2]) < 1.2) {
+              other.sleeping = false;
+              other.needsMatrixSync = true;
+            }
+          }
+        }
 
         hitNames.push(obj.name);
       }
@@ -578,6 +643,8 @@ export class JoltPhysics {
         obj.velocity[0] += fx * 15.0 * invMass;
         obj.velocity[2] += fz * 15.0 * invMass;
         obj.velocity[1] += 3.5 * invMass;
+        obj.sleeping = false;
+        obj.needsMatrixSync = true;
         this.scratchRayHit.hitPropName = obj.name;
       }
     }
@@ -617,6 +684,8 @@ export class JoltPhysics {
 
     for (let i = 0; i < this.moveableObjects.length; i++) {
       const obj = this.moveableObjects[i];
+      if (obj.sleeping) continue;
+
       const hx = obj.halfExtents[0];
       const hy = obj.halfExtents[1];
       const hz = obj.halfExtents[2];
@@ -693,6 +762,8 @@ export class JoltPhysics {
                 other.velocity[0] -= j * obj.mass;
                 other.velocity[1] = Math.max(other.velocity[1], 1.2);
                 other.angularVelY += (Math.random() - 0.5) * 3.0;
+                other.sleeping = false;
+                other.needsMatrixSync = true;
               }
             }
           } else {
@@ -713,6 +784,8 @@ export class JoltPhysics {
                 other.velocity[2] -= j * obj.mass;
                 other.velocity[1] = Math.max(other.velocity[1], 1.2);
                 other.angularVelY += (Math.random() - 0.5) * 3.0;
+                other.sleeping = false;
+                other.needsMatrixSync = true;
               }
             }
           } else {
@@ -736,7 +809,7 @@ export class JoltPhysics {
       const linFriction = grounded ? Math.max(0, 1 - clampedDt * 5.2) : Math.max(0, 1 - clampedDt * 0.45);
       obj.velocity[0] *= linFriction;
       obj.velocity[2] *= linFriction;
-      if (grounded && Math.hypot(obj.velocity[0], obj.velocity[2]) < 0.04) {
+      if (grounded && obj.velocity[0] * obj.velocity[0] + obj.velocity[2] * obj.velocity[2] < 0.0016) {
         obj.velocity[0] = 0;
         obj.velocity[2] = 0;
       }
@@ -745,6 +818,8 @@ export class JoltPhysics {
       const angFriction = grounded ? Math.max(0, 1 - clampedDt * 6.0) : Math.max(0, 1 - clampedDt * 1.2);
       obj.angularVelY *= angFriction;
       if (Math.abs(obj.angularVelY) < 0.02) obj.angularVelY = 0;
+      if (Math.abs(obj.tiltX) < 1e-4) obj.tiltX = 0;
+      if (Math.abs(obj.tiltZ) < 1e-4) obj.tiltZ = 0;
 
       // Sync dynamic BoxCollider center
       const syncedCol = this.colliders.get(obj.colliderId);
@@ -752,6 +827,19 @@ export class JoltPhysics {
         syncedCol.center[0] = obj.position[0];
         syncedCol.center[1] = obj.position[1];
         syncedCol.center[2] = obj.position[2];
+      }
+
+      obj.needsMatrixSync = true;
+      if (
+        grounded &&
+        obj.velocity[0] === 0 &&
+        obj.velocity[1] === 0 &&
+        obj.velocity[2] === 0 &&
+        obj.angularVelY === 0 &&
+        obj.tiltX === 0 &&
+        obj.tiltZ === 0
+      ) {
+        obj.sleeping = true;
       }
     }
   }
@@ -856,21 +944,16 @@ export class JoltPhysics {
     const dirZ = dz * invDist;
     const maxRayT = dist - 0.22;
 
-    const cols = this.colliderList;
+    const cols = this.wallColliders;
     const colLen = cols.length;
 
     for (let cIdx = 0; cIdx < colLen; cIdx++) {
       const col = cols[cIdx];
-      if (col.isTrigger || col.id === 'ground_slab') continue;
+      if (col.isTrigger) continue;
       if (col.id === ignoreColliderIdA || col.id === ignoreColliderIdB) continue;
-      if (col.category === 'prop') continue;
 
       const c = col.center;
       const s = col.size;
-      const isArchitecturalObstacle =
-        col.category === 'wall' ||
-        (col.category === 'floor' && c[1] + s[1] > 0.45 && !this.vehicleColliderLookup.has(col.id));
-      if (!isArchitecturalObstacle) continue;
 
       const minX = c[0] - s[0], maxX = c[0] + s[0];
       const minY = c[1] - s[1], maxY = c[1] + s[1];
@@ -1229,6 +1312,8 @@ export class JoltPhysics {
             if (pushInto > 0) {
               propObj.velocity[0] += (dx / dLen) * nudgeScale * (1 / Math.max(0.5, propObj.mass)) * 0.25;
               propObj.velocity[2] += (dz / dLen) * nudgeScale * (1 / Math.max(0.5, propObj.mass)) * 0.25;
+              propObj.sleeping = false;
+              propObj.needsMatrixSync = true;
             }
           }
         }
@@ -1441,12 +1526,11 @@ export class JoltPhysics {
     const minBZ = Math.min(z, endZ) - pad;
     const maxBZ = Math.max(z, endZ) + pad;
     const sampleCount = Math.max(2, Math.min(6, Math.ceil(checkDist / 2.5)));
-    const cols = this.colliderList;
+    const cols = this.wallColliders;
 
     for (let i = 0; i < cols.length; i++) {
       const col = cols[i];
-      if (col.isTrigger || col.category === 'floor' || col.category === 'prop') continue;
-      if (col.id.startsWith('veh_col_')) continue;
+      if (col.isTrigger || col.category === 'floor') continue;
       const c = col.center;
       const s = col.size;
       if (c[1] + s[1] <= groundY + 0.28 || c[1] - s[1] >= groundY + 1.65) continue;
@@ -1575,6 +1659,8 @@ export class JoltPhysics {
                   propObj.velocity[2] = pushDirZ * speedMag * Math.min(1.4, invMass) - dz * 2.5;
                   propObj.velocity[1] = Math.max(propObj.velocity[1], 3.2 + Math.abs(vehicleSpeed) * 0.14);
                   propObj.angularVelY += (a > 0 ? 5.5 : -5.5) * invMass;
+                  propObj.sleeping = false;
+                  propObj.needsMatrixSync = true;
                 }
                 continue;
               }

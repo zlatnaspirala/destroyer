@@ -25,10 +25,14 @@ export type { DriveableVehicle };
 
 export const isMobileBrowser = (): boolean => {
   if (typeof navigator === 'undefined') return false;
-  return (
-    /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
-    (typeof window !== 'undefined' && window.innerWidth < 768)
-  );
+  const uaMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+  const narrowScreen = typeof window !== 'undefined' && window.innerWidth < 768;
+  const coarseTouch =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches &&
+    (navigator.maxTouchPoints ?? 0) > 0;
+  return uaMobile || narrowScreen || coarseTouch;
 };
 
 import { JoltPhysics } from './physics/JoltPhysics';
@@ -58,6 +62,12 @@ export class DestroyerEngine {
   private lastFpsUpdate = 0;
   private currentFps = 60;
   private currentFrameTime = 16.6;
+  public readonly isMobile = isMobileBrowser();
+  private mobileRenderScale = 1.0;
+  private lowFpsAccumSec = 0;
+  private highFpsAccumSec = 0;
+  private simFrameCounter = 0;
+  private lastSmartCullModeKey = -99;
 
   public isDeviceLost = false;
   public onDeviceLost?: (info: GPUDeviceLostInfo) => void;
@@ -616,7 +626,7 @@ export class DestroyerEngine {
 
       // Resize canvas to match screen DPR before initial configure
       const rect = config.canvas.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
+      const dpr = this.getEffectiveDpr();
       const w = Math.max(1, Math.floor((rect.width || window.innerWidth || 800) * dpr));
       const h = Math.max(1, Math.floor((rect.height || window.innerHeight || 600) * dpr));
       config.canvas.width = w;
@@ -628,7 +638,13 @@ export class DestroyerEngine {
       await this.renderer.initPipelines({
         enableSubgroups: res.hasSubgroups,
         enableCulling: this.currentCullingPreference,
+        cullDistance: this.isMobile ? 125.0 : 240.0,
+        enableMobileOptimizations: this.isMobile,
       });
+
+      if (this.deviceManager.isDeviceLost || this.isDeviceLost) {
+        return { success: false, error: 'WebGPU device lost during initialization.' };
+      }
 
       this.renderer.updateBindGroups(
         this.entityManager.getEntityBuffer(),
@@ -651,7 +667,11 @@ export class DestroyerEngine {
 
       return { success: true };
     } catch (err: any) {
-      console.error('[DestroyerEngine Init Error]:', err);
+      if (this.deviceManager.isDeviceLost || this.isDeviceLost) {
+        console.warn('[DestroyerEngine Init Cancelled]:', err?.message || err);
+      } else {
+        console.error('[DestroyerEngine Init Error]:', err);
+      }
       return { success: false, error: err?.message || String(err) };
     }
   }
@@ -705,6 +725,12 @@ export class DestroyerEngine {
     return res;
   }
 
+  public getEffectiveDpr(): number {
+    const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const cap = this.isMobile ? 1.0 : 2.0;
+    return Math.max(0.5, Math.min(rawDpr, cap) * (this.isMobile ? this.mobileRenderScale : 1.0));
+  }
+
   resize(width: number, height: number): void {
     if (this.isDeviceLost) return;
     if (this.currentCanvas) {
@@ -734,7 +760,7 @@ export class DestroyerEngine {
         const clientW = this.currentCanvas.clientWidth;
         const clientH = this.currentCanvas.clientHeight;
         if (clientW > 0 && clientH > 0) {
-          const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
+          const dpr = this.getEffectiveDpr();
           const targetW = Math.max(1, Math.floor(clientW * dpr));
           const targetH = Math.max(1, Math.floor(clientH * dpr));
           if (this.currentCanvas.width !== targetW || this.currentCanvas.height !== targetH) {
@@ -748,13 +774,36 @@ export class DestroyerEngine {
       const deltaMs = currentTime - this.lastTime;
       const deltaSec = Math.min(deltaMs / 1000, 0.1);
       this.lastTime = currentTime;
+      this.simFrameCounter = (this.simFrameCounter + 1) & 0x7fffffff;
 
-      // FPS calculation
+      // FPS calculation & adaptive mobile resolution scaling
       this.frameCount++;
       if (currentTime - this.lastFpsUpdate >= 500) {
-        this.currentFps = Math.round((this.frameCount * 1000) / (currentTime - this.lastFpsUpdate));
+        const windowMs = currentTime - this.lastFpsUpdate;
+        this.currentFps = Math.round((this.frameCount * 1000) / windowMs);
         this.frameCount = 0;
         this.lastFpsUpdate = currentTime;
+        if (this.isMobile) {
+          const winSec = windowMs * 0.001;
+          if (this.currentFps < 20) {
+            this.lowFpsAccumSec += winSec;
+            this.highFpsAccumSec = 0;
+            if (this.lowFpsAccumSec >= 2.0 && this.mobileRenderScale > 0.70) {
+              this.mobileRenderScale = Math.max(0.70, Math.round((this.mobileRenderScale - 0.1) * 100) / 100);
+              this.lowFpsAccumSec = 0;
+            }
+          } else if (this.currentFps >= 48) {
+            this.highFpsAccumSec += winSec;
+            this.lowFpsAccumSec = 0;
+            if (this.highFpsAccumSec >= 4.0 && this.mobileRenderScale < 1.0) {
+              this.mobileRenderScale = Math.min(1.0, Math.round((this.mobileRenderScale + 0.05) * 100) / 100);
+              this.highFpsAccumSec = 0;
+            }
+          } else {
+            this.lowFpsAccumSec = 0;
+            this.highFpsAccumSec = 0;
+          }
+        }
       }
 
       // Advance dynamic Day-Night cycle lighting & atmosphere (zero alloc)
@@ -822,12 +871,13 @@ export class DestroyerEngine {
           }
         }
 
-        // Update moveable crates & barrels physics and sync entity matrices (zero alloc)
+        // Update moveable crates & barrels physics and sync entity matrices (zero alloc, skip sleeping)
         this.physics.updateMoveableObjects(deltaSec);
         const moveObjs = this.physics.moveableObjects;
         for (let i = 0; i < moveObjs.length; i++) {
           const obj = moveObjs[i];
-          if (obj.entityId < 0) continue;
+          if (obj.entityId < 0 || (obj.sleeping && !obj.needsMatrixSync)) continue;
+          obj.needsMatrixSync = false;
           const cx = Math.cos(obj.tiltX * 0.5), sx = Math.sin(obj.tiltX * 0.5);
           const cy = Math.cos(obj.rotationY * 0.5), sy = Math.sin(obj.rotationY * 0.5);
           const cz = Math.cos(obj.tiltZ * 0.5), sz = Math.sin(obj.tiltZ * 0.5);
@@ -1123,8 +1173,14 @@ export class DestroyerEngine {
   }
 
   private async tryFetchGLB(url: string, allowCache = true): Promise<ArrayBuffer | null> {
+    const isRemote = /^https?:\/\//i.test(url);
+    const controller = isRemote && typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 3500) : null;
     try {
-      const res = await fetch(url, { cache: allowCache ? 'default' : 'no-store' });
+      const res = await fetch(url, {
+        cache: allowCache ? 'default' : 'no-store',
+        signal: controller ? controller.signal : undefined,
+      });
       if (!res.ok) return null;
       const buf = await res.arrayBuffer();
       if (buf.byteLength < 12) return null;
@@ -1134,6 +1190,8 @@ export class DestroyerEngine {
       return buf;
     } catch {
       return null;
+    } finally {
+      if (timer !== null) clearTimeout(timer);
     }
   }
 
@@ -1545,7 +1603,9 @@ export class DestroyerEngine {
       ];
       for (const candidate of candidatePaths) {
         if (!candidate) continue;
-        const buf = await this.tryFetchGLB(candidate, true);
+        const buf = /^https?:\/\//i.test(candidate)
+          ? await this.tryFetchGLBWithTimeout(candidate, 3500)
+          : await this.tryFetchGLB(candidate, true);
         if (buf) {
           glbBuffer = buf;
           glbName = candidate.split('/').pop()?.split('?')[0] || 'worker-woman-1.glb';
@@ -1937,7 +1997,8 @@ export class DestroyerEngine {
   }
 
   public onPlayerPunchWitnessCheck(pos: [number, number, number], alreadyHitNpc: boolean): void {
-    // Nearby street citizens within radius witness the violence and run away (or close fighters square up)
+    if (!alreadyHitNpc) return;
+    // Nearby street citizens within radius witness the violence against a person and run away (or close fighters square up)
     let witnessTriggered = alreadyHitNpc;
     for (let i = 0; i < this.citizenAgents.length; i++) {
       const c = this.citizenAgents[i];
@@ -3351,6 +3412,9 @@ export class DestroyerEngine {
     this.sharedAtlasImages = [];
     this.sharedAtlasMatRefs = [];
     this.userLockedClip = false;
+    this.lastSmartCullModeKey = -99;
+    this.lowFpsAccumSec = 0;
+    this.highFpsAccumSec = 0;
     this.buildingFloorEntities = [];
     this.buildingBannerEntityIds = [-1, -1];
     this.groundSlabEntityId = -1;
@@ -5682,13 +5746,17 @@ export class DestroyerEngine {
       this.cubicAnimController.evaluateClipAtTime('BVH_Idle_Mocap', simT, jm, cBase + 5 * cJc, true);
     }
 
-    // 1b. Gently drift high-altitude 3D sky clouds eastward across expanded mega city (zero alloc)
-    for (let clIdx = 0; clIdx < this.cloudNodes.length; clIdx++) {
-      const cl = this.cloudNodes[clIdx];
-      cl.x += cl.speed * dt;
-      if (cl.x > 410) cl.x = -265;
-      Mat4.fromTRSValues(cl.x, cl.y, cl.z, 0, cl.sinH, 0, cl.cosH, cl.scaleX, cl.scaleY, cl.scaleZ, this.tempCloudMat);
-      this.entityManager.updateEntityMatrixXYZ(cl.entityId, this.tempCloudMat, cl.x, cl.y, cl.z, cl.radius);
+    // 1b. Gently drift high-altitude 3D sky clouds eastward across expanded mega city (zero alloc, mobile throttled)
+    const simStep = this.simFrameCounter;
+    if (!this.isMobile || simStep % 3 === 0) {
+      const cloudDt = this.isMobile ? dt * 3.0 : dt;
+      for (let clIdx = 0; clIdx < this.cloudNodes.length; clIdx++) {
+        const cl = this.cloudNodes[clIdx];
+        cl.x += cl.speed * cloudDt;
+        if (cl.x > 410) cl.x = -265;
+        Mat4.fromTRSValues(cl.x, cl.y, cl.z, 0, cl.sinH, 0, cl.cosH, cl.scaleX, cl.scaleY, cl.scaleZ, this.tempCloudMat);
+        this.entityManager.updateEntityMatrixXYZ(cl.entityId, this.tempCloudMat, cl.x, cl.y, cl.z, cl.radius);
+      }
     }
 
     // 1c. Animate Blazing Fire & Rising Smoke Plumes on Every Wrecked Vehicle (health <= 0, zero alloc)
@@ -5939,6 +6007,9 @@ export class DestroyerEngine {
       // Semaphore & forward platoon/pedestrian/wall speed limit
       let targetSpeed = ta.speed * (absYd > 0.35 ? 0.58 : 1.0);
       targetSpeed = Math.min(targetSpeed, this.getSemaphoreSpeedLimit(car.position[0], car.position[2], ta.patrolAxis, ta.patrolDir, ta.speed));
+      const carDxP = car.position[0] - playerX;
+      const carDzP = car.position[2] - playerZ;
+      const avoidWalls = !this.isMobile || carDxP * carDxP + carDzP * carDzP < 5625;
       const hazardScale = this.getForwardHazardScale(
         ta.vehicleIndex,
         car.position[0],
@@ -5949,7 +6020,7 @@ export class DestroyerEngine {
         pPos[1],
         playerZ,
         car.position[1],
-        true
+        avoidWalls
       );
       targetSpeed *= hazardScale;
 
@@ -6180,17 +6251,34 @@ export class DestroyerEngine {
     // 2b. Update 30 Street Citizens (Remy + Cubic Custom, Unique Props, Contact Walk-Interrupt Push, & FLEE / FIGHTER / CALLER AI)
     for (let i = 0; i < this.citizenAgents.length; i++) {
       const c = this.citizenAgents[i];
-      if (c.ragdollHitCooldown > 0) c.ragdollHitCooldown = Math.max(0, c.ragdollHitCooldown - dt);
-      if (c.stumbleTimer > 0) c.stumbleTimer = Math.max(0, c.stumbleTimer - dt);
-      if (c.animPauseTimer > 0) c.animPauseTimer = Math.max(0, c.animPauseTimer - dt);
-      if (c.phoneCallTimer > 0) c.phoneCallTimer = Math.max(0, c.phoneCallTimer - dt);
-      if (c.fleeTimer > 0) c.fleeTimer = Math.max(0, c.fleeTimer - dt);
-      if (c.aggroTimer > 0) c.aggroTimer = Math.max(0, c.aggroTimer - dt);
-      if (c.punchSwingTimer > 0) c.punchSwingTimer = Math.max(0, c.punchSwingTimer - dt);
-      if (c.attackCooldown > 0) c.attackCooldown = Math.max(0, c.attackCooldown - dt);
+      const cDxP = c.x - playerX;
+      const cDzP = c.z - playerZ;
+      const isStaggeredMobile =
+        this.isMobile &&
+        !c.ragdollActive &&
+        c.aggroTimer <= 0 &&
+        c.phoneCallTimer <= 0 &&
+        c.stumbleTimer <= 0 &&
+        c.ragdollHitCooldown <= 0 &&
+        Math.abs(c.pushVelX) <= 0.05 &&
+        Math.abs(c.pushVelZ) <= 0.05 &&
+        cDxP * cDxP + cDzP * cDzP > 3025;
+      if (isStaggeredMobile && ((i + simStep) & 1) !== 0) {
+        continue;
+      }
+      const cDt = isStaggeredMobile ? Math.min(dt * 2.0, 0.08) : dt;
+
+      if (c.ragdollHitCooldown > 0) c.ragdollHitCooldown = Math.max(0, c.ragdollHitCooldown - cDt);
+      if (c.stumbleTimer > 0) c.stumbleTimer = Math.max(0, c.stumbleTimer - cDt);
+      if (c.animPauseTimer > 0) c.animPauseTimer = Math.max(0, c.animPauseTimer - cDt);
+      if (c.phoneCallTimer > 0) c.phoneCallTimer = Math.max(0, c.phoneCallTimer - cDt);
+      if (c.fleeTimer > 0) c.fleeTimer = Math.max(0, c.fleeTimer - cDt);
+      if (c.aggroTimer > 0) c.aggroTimer = Math.max(0, c.aggroTimer - cDt);
+      if (c.punchSwingTimer > 0) c.punchSwingTimer = Math.max(0, c.punchSwingTimer - cDt);
+      if (c.attackCooldown > 0) c.attackCooldown = Math.max(0, c.attackCooldown - cDt);
 
       if (c.ragdollActive) {
-        this.stepAndRenderRagdoll(dt, c, i * 0.37);
+        this.stepAndRenderRagdoll(cDt, c, i * 0.37);
         c.punchTarget.position[0] = c.ragdollComX;
         c.punchTarget.position[1] = Math.max(0, c.ragdollComY - 0.85);
         c.punchTarget.position[2] = c.ragdollComZ;
@@ -6253,13 +6341,13 @@ export class DestroyerEngine {
         this.scratchAgentPos[0] = c.x;
         this.scratchAgentPos[1] = 0;
         this.scratchAgentPos[2] = c.z;
-        this.scratchAgentDisp[0] = c.pushVelX * dt;
+        this.scratchAgentDisp[0] = c.pushVelX * cDt;
         this.scratchAgentDisp[1] = 0;
-        this.scratchAgentDisp[2] = c.pushVelZ * dt;
+        this.scratchAgentDisp[2] = c.pushVelZ * cDt;
         const bumpRes = this.physics.updateCharacterPhysics(this.scratchAgentPos, this.scratchAgentDisp, 0.38, 1.75);
         c.x = Math.max(-260, Math.min(420, bumpRes.newPos[0]));
         c.z = Math.max(-268, Math.min(275, bumpRes.newPos[2]));
-        const damp = Math.max(0, 1.0 - dt * 6.5);
+        const damp = Math.max(0, 1.0 - cDt * 6.5);
         c.pushVelX *= damp;
         c.pushVelZ *= damp;
       }
@@ -6275,7 +6363,7 @@ export class DestroyerEngine {
           const distP = Math.hypot(fdx, fdz);
           c.rotY = Math.atan2(fdx, fdz);
           if (distP > 1.55 && distP < 42.0) {
-            const step = 5.4 * dt;
+            const step = 5.4 * cDt;
             this.scratchAgentPos[0] = c.x;
             this.scratchAgentPos[1] = 0;
             this.scratchAgentPos[2] = c.z;
@@ -6299,7 +6387,7 @@ export class DestroyerEngine {
           const distA = Math.hypot(adx, adz) || 1;
           const dirFx = adx / distA;
           const dirFz = adz / distA;
-          const step = 6.8 * dt;
+          const step = 6.8 * cDt;
           this.scratchAgentPos[0] = c.x;
           this.scratchAgentPos[1] = 0;
           this.scratchAgentPos[2] = c.z;
@@ -6335,12 +6423,12 @@ export class DestroyerEngine {
           c.rotY = Math.atan2(playerX - c.x, playerZ - c.z);
         } else {
           if (c.axis === 'x') {
-            c.x += c.dir * c.walkSpeed * dt;
+            c.x += c.dir * c.walkSpeed * cDt;
             if (c.x > c.maxBound) { c.x = c.maxBound; c.dir = -1; }
             else if (c.x < c.minBound) { c.x = c.minBound; c.dir = 1; }
             c.rotY = c.dir > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
           } else {
-            c.z += c.dir * c.walkSpeed * dt;
+            c.z += c.dir * c.walkSpeed * cDt;
             if (c.z > c.maxBound) { c.z = c.maxBound; c.dir = -1; }
             else if (c.z < c.minBound) { c.z = c.minBound; c.dir = 1; }
             c.rotY = c.dir > 0 ? 0 : Math.PI;
@@ -7194,10 +7282,17 @@ export class DestroyerEngine {
       this.policeEtaSeconds = Math.round((liveNearestDist / Math.max(8.5, liveBestSpeed)) * 10) * 0.1;
     }
 
-    // 6. Update 18 City 0 CCTV Video Cameras (Smooth sweep + recording LED pulse, zero alloc)
+    // 6. Update 18 City 0 CCTV Video Cameras (Smooth sweep + recording LED pulse, zero alloc, mobile staggered when distant)
     const ledBlinkOn = Math.floor(elapsedSec * 2.2) % 2 === 0;
     for (let i = 0; i < this.cctvNodes.length; i++) {
       const cam = this.cctvNodes[i];
+      const camDxP = cam.x - playerX;
+      const camDzP = cam.z - playerZ;
+      const distantMobileCam = this.isMobile && camDxP * camDxP + camDzP * camDzP > 3025;
+      if (distantMobileCam && ((i + simStep) & 1) !== 0) {
+        if (cam.alertCooldown > 0) cam.alertCooldown = Math.max(0, cam.alertCooldown - dt);
+        continue;
+      }
       if (cam.alertCooldown > 0) cam.alertCooldown = Math.max(0, cam.alertCooldown - dt);
       const yaw = cam.baseRotY + Math.sin(elapsedSec * 0.75 + cam.phase) * 0.52;
       const halfY = yaw * 0.5;
@@ -7507,8 +7602,11 @@ export class DestroyerEngine {
   public updateSmartCulling(): void {
     const totalCount = this.entityManager.activeEntityCount;
     if (!this.smartCullingEnabled) {
-      for (let i = 0; i < totalCount; i++) {
-        this.entityManager.setEntityVisible(i, true);
+      if (this.lastSmartCullModeKey !== -2) {
+        for (let i = 0; i < totalCount; i++) {
+          this.entityManager.setEntityVisible(i, true);
+        }
+        this.lastSmartCullModeKey = -2;
       }
       this.enforcePoolAndItemVisibility();
       this.stats.smartCullingEnabled = false;
@@ -7534,8 +7632,11 @@ export class DestroyerEngine {
     }
 
     if (activeBuilding === -1) {
-      for (let i = 0; i < totalCount; i++) {
-        this.entityManager.setEntityVisible(i, true);
+      if (this.lastSmartCullModeKey !== -1) {
+        for (let i = 0; i < totalCount; i++) {
+          this.entityManager.setEntityVisible(i, true);
+        }
+        this.lastSmartCullModeKey = -1;
       }
       this.enforcePoolAndItemVisibility();
       this.stats.smartCullingEnabled = true;
@@ -7551,42 +7652,46 @@ export class DestroyerEngine {
     const currentFloor = Math.max(0, Math.min(10, Math.floor((py + 0.35) / 4.0)));
     const minFloor = Math.max(0, currentFloor - 1);
     const maxFloor = Math.min(10, currentFloor + 1);
+    const modeKey = activeBuilding * 100 + currentFloor;
 
-    if (this.groundSlabEntityId >= 0) {
-      this.entityManager.setEntityVisible(this.groundSlabEntityId, true);
+    if (this.lastSmartCullModeKey !== modeKey) {
+      if (this.groundSlabEntityId >= 0) {
+        this.entityManager.setEntityVisible(this.groundSlabEntityId, true);
+      }
+
+      for (let i = 0; i < this.playerEntityIds.length; i++) {
+        this.entityManager.setEntityVisible(this.playerEntityIds[i], true);
+      }
+
+      // Cull exterior city blocks while player is inside a multi-story skyscraper
+      for (let i = 0; i < this.cityEntityIds.length; i++) {
+        this.entityManager.setEntityVisible(this.cityEntityIds[i], false);
+      }
+
+      for (let i = 0; i < this.buildingFloorEntities.length; i++) {
+        const entry = this.buildingFloorEntities[i];
+        const show =
+          entry.buildingIndex === activeBuilding &&
+          entry.floor >= minFloor &&
+          entry.floor <= maxFloor;
+        for (let j = 0; j < entry.entityIds.length; j++) {
+          this.entityManager.setEntityVisible(entry.entityIds[j], show);
+        }
+      }
+
+      for (let bIdx = 0; bIdx < 2; bIdx++) {
+        const bId = this.buildingBannerEntityIds[bIdx];
+        if (bId >= 0) {
+          this.entityManager.setEntityVisible(bId, bIdx === activeBuilding && minFloor <= 1);
+        }
+      }
+
+      const showDoors = activeBuilding === 0 && minFloor <= 1;
+      if (this.doorLeftEntityId >= 0) this.entityManager.setEntityVisible(this.doorLeftEntityId, showDoors);
+      if (this.doorRightEntityId >= 0) this.entityManager.setEntityVisible(this.doorRightEntityId, showDoors);
     }
 
-    for (let i = 0; i < this.playerEntityIds.length; i++) {
-      this.entityManager.setEntityVisible(this.playerEntityIds[i], true);
-    }
     this.enforcePoolAndItemVisibility();
-
-    // Cull exterior city blocks while player is inside a multi-story skyscraper
-    for (let i = 0; i < this.cityEntityIds.length; i++) {
-      this.entityManager.setEntityVisible(this.cityEntityIds[i], false);
-    }
-
-    for (let i = 0; i < this.buildingFloorEntities.length; i++) {
-      const entry = this.buildingFloorEntities[i];
-      const show =
-        entry.buildingIndex === activeBuilding &&
-        entry.floor >= minFloor &&
-        entry.floor <= maxFloor;
-      for (let j = 0; j < entry.entityIds.length; j++) {
-        this.entityManager.setEntityVisible(entry.entityIds[j], show);
-      }
-    }
-
-    for (let bIdx = 0; bIdx < 2; bIdx++) {
-      const bId = this.buildingBannerEntityIds[bIdx];
-      if (bId >= 0) {
-        this.entityManager.setEntityVisible(bId, bIdx === activeBuilding && minFloor <= 1);
-      }
-    }
-
-    const showDoors = activeBuilding === 0 && minFloor <= 1;
-    if (this.doorLeftEntityId >= 0) this.entityManager.setEntityVisible(this.doorLeftEntityId, showDoors);
-    if (this.doorRightEntityId >= 0) this.entityManager.setEntityVisible(this.doorRightEntityId, showDoors);
 
     const bandMinY = minFloor * 4.0 - 1.0;
     const bandMaxY = (maxFloor + 1) * 4.0 + 1.0;
@@ -7603,6 +7708,7 @@ export class DestroyerEngine {
     for (let i = 0; i < moveObjs.length; i++) {
       const obj = moveObjs[i];
       if (obj.entityId < 0) continue;
+      if (this.lastSmartCullModeKey === modeKey && obj.sleeping && !obj.needsMatrixSync) continue;
       const op = obj.position;
       const ox = op[0], oy = op[1], oz = op[2];
       const inMainFootprint = Math.abs(ox) <= 20.6 && Math.abs(oz) <= 20.6;
@@ -7624,14 +7730,17 @@ export class DestroyerEngine {
       }
     }
 
-    const visibleNow = this.entityManager.getVisibleFlagEntityCount();
+    if (this.lastSmartCullModeKey !== modeKey) {
+      this.lastSmartCullModeKey = modeKey;
+      const visibleNow = this.entityManager.getVisibleFlagEntityCount();
+      this.stats.smartCulledCount = Math.max(0, totalCount - visibleNow);
+    }
     this.stats.smartCullingEnabled = true;
     this.stats.smartCullMode = 'INTERIOR';
     this.stats.smartCullBuilding = activeBuilding;
     this.stats.smartCullFloor = currentFloor;
     this.stats.smartCullMinFloor = minFloor;
     this.stats.smartCullMaxFloor = maxFloor;
-    this.stats.smartCulledCount = Math.max(0, totalCount - visibleNow);
   }
 
   async loadCustomGLB(arrayBuffer: ArrayBuffer, fileName = 'custom_model.glb'): Promise<void> {
@@ -8154,54 +8263,63 @@ export class DestroyerEngine {
 
   private updateLunaRidesAndStadiumMatch(deltaSec: number, elapsedSec: number): void {
     const dt = Math.min(deltaSec, 0.05);
+    const pPosL = this.playerController.position;
+    const pxL = pPosL[0];
+    const pzL = pPosL[2];
+    const simStep = this.simFrameCounter;
 
     // 1. Animate Starlight Luna Park Rides (Giant Ferris Wheel, Gondolas, Carousel, Sky Drop Tower)
-    const wheelAng = elapsedSec * 0.32;
-    const carouselAng = elapsedSec * 0.85;
-    for (let i = 0; i < this.animatedRideNodes.length; i++) {
-      const rn = this.animatedRideNodes[i];
-      if (rn.tag === 'ferris_wheel') {
-        const halfZ = wheelAng * 0.5;
-        Mat4.fromTRSValues(
-          rn.pivotX, rn.pivotY, rn.pivotZ,
-          0, 0, Math.sin(halfZ), Math.cos(halfZ),
-          1, 1, 1,
-          this.tempRideMat
-        );
-        this.entityManager.updateEntityMatrixXYZ(rn.entityId, this.tempRideMat, rn.pivotX, rn.pivotY, rn.pivotZ, rn.sphereRadius);
-      } else if (rn.tag === 'ferris_gondola') {
-        const theta = rn.phase + wheelAng;
-        const gx = rn.pivotX + Math.cos(theta) * 10.6;
-        const gy = rn.pivotY + Math.sin(theta) * 10.6;
-        const gz = rn.pivotZ;
-        Mat4.fromTRSValues(gx, gy, gz, 0, 0, 0, 1, 1, 1, 1, this.tempRideMat);
-        this.entityManager.updateEntityMatrixXYZ(rn.entityId, this.tempRideMat, gx, gy, gz, rn.sphereRadius);
-      } else if (rn.tag === 'carousel_deck') {
-        const halfY = carouselAng * 0.5;
-        Mat4.fromTRSValues(
-          rn.pivotX, rn.pivotY, rn.pivotZ,
-          0, Math.sin(halfY), 0, Math.cos(halfY),
-          1, 1, 1,
-          this.tempRideMat
-        );
-        this.entityManager.updateEntityMatrixXYZ(rn.entityId, this.tempRideMat, rn.pivotX, rn.pivotY, rn.pivotZ, rn.sphereRadius);
-      } else if (rn.tag === 'drop_tower_car') {
-        const cyc = (elapsedSec + rn.phase) % 14.0;
-        let dy = 1.2;
-        if (cyc < 7.0) {
-          const u = cyc / 7.0;
-          dy = 1.2 + u * 22.3;
-        } else if (cyc < 9.5) {
-          dy = 23.5;
-        } else if (cyc < 10.7) {
-          const u = (cyc - 9.5) / 1.2;
-          dy = 23.5 - u * u * 22.3;
-        } else if (cyc < 11.4) {
-          const u = (cyc - 10.7) / 0.7;
-          dy = 1.2 + Math.abs(Math.sin(u * Math.PI)) * 1.1;
+    const lunaDx = pxL + 128;
+    const lunaDz = pzL - 209;
+    const updateRides = !this.isMobile || lunaDx * lunaDx + lunaDz * lunaDz <= 12100 || (simStep & 1) === 0;
+    if (updateRides) {
+      const wheelAng = elapsedSec * 0.32;
+      const carouselAng = elapsedSec * 0.85;
+      for (let i = 0; i < this.animatedRideNodes.length; i++) {
+        const rn = this.animatedRideNodes[i];
+        if (rn.tag === 'ferris_wheel') {
+          const halfZ = wheelAng * 0.5;
+          Mat4.fromTRSValues(
+            rn.pivotX, rn.pivotY, rn.pivotZ,
+            0, 0, Math.sin(halfZ), Math.cos(halfZ),
+            1, 1, 1,
+            this.tempRideMat
+          );
+          this.entityManager.updateEntityMatrixXYZ(rn.entityId, this.tempRideMat, rn.pivotX, rn.pivotY, rn.pivotZ, rn.sphereRadius);
+        } else if (rn.tag === 'ferris_gondola') {
+          const theta = rn.phase + wheelAng;
+          const gx = rn.pivotX + Math.cos(theta) * 10.6;
+          const gy = rn.pivotY + Math.sin(theta) * 10.6;
+          const gz = rn.pivotZ;
+          Mat4.fromTRSValues(gx, gy, gz, 0, 0, 0, 1, 1, 1, 1, this.tempRideMat);
+          this.entityManager.updateEntityMatrixXYZ(rn.entityId, this.tempRideMat, gx, gy, gz, rn.sphereRadius);
+        } else if (rn.tag === 'carousel_deck') {
+          const halfY = carouselAng * 0.5;
+          Mat4.fromTRSValues(
+            rn.pivotX, rn.pivotY, rn.pivotZ,
+            0, Math.sin(halfY), 0, Math.cos(halfY),
+            1, 1, 1,
+            this.tempRideMat
+          );
+          this.entityManager.updateEntityMatrixXYZ(rn.entityId, this.tempRideMat, rn.pivotX, rn.pivotY, rn.pivotZ, rn.sphereRadius);
+        } else if (rn.tag === 'drop_tower_car') {
+          const cyc = (elapsedSec + rn.phase) % 14.0;
+          let dy = 1.2;
+          if (cyc < 7.0) {
+            const u = cyc / 7.0;
+            dy = 1.2 + u * 22.3;
+          } else if (cyc < 9.5) {
+            dy = 23.5;
+          } else if (cyc < 10.7) {
+            const u = (cyc - 9.5) / 1.2;
+            dy = 23.5 - u * u * 22.3;
+          } else if (cyc < 11.4) {
+            const u = (cyc - 10.7) / 0.7;
+            dy = 1.2 + Math.abs(Math.sin(u * Math.PI)) * 1.1;
+          }
+          Mat4.fromTRSValues(rn.pivotX, dy, rn.pivotZ, 0, 0, 0, 1, 1, 1, 1, this.tempRideMat);
+          this.entityManager.updateEntityMatrixXYZ(rn.entityId, this.tempRideMat, rn.pivotX, dy + 0.6, rn.pivotZ, rn.sphereRadius);
         }
-        Mat4.fromTRSValues(rn.pivotX, dy, rn.pivotZ, 0, 0, 0, 1, 1, 1, 1, this.tempRideMat);
-        this.entityManager.updateEntityMatrixXYZ(rn.entityId, this.tempRideMat, rn.pivotX, dy + 0.6, rn.pivotZ, rn.sphereRadius);
       }
     }
 
@@ -8210,8 +8328,23 @@ export class DestroyerEngine {
     if (!stad || this.stadiumPlayers.length === 0) return;
 
     const ball = this.stadiumSoccerBall;
+    const stadDx = pxL - stad.center[0];
+    const stadDz = pzL - stad.center[2];
+    const isFarMobileStad = this.isMobile && stadDx * stadDx + stadDz * stadDz > 11025 && ball.goalCooldown <= 0;
+    if (isFarMobileStad) {
+      let anyStadRagdoll = false;
+      for (let i = 0; i < this.stadiumPlayers.length; i++) {
+        if (this.stadiumPlayers[i].ragdollActive) {
+          anyStadRagdoll = true;
+          break;
+        }
+      }
+      if (!anyStadRagdoll && (simStep & 1) !== 0) return;
+    }
+    const matchDt = isFarMobileStad ? Math.min(dt * 2.0, 0.08) : dt;
+
     if (ball.goalCooldown > 0) {
-      ball.goalCooldown = Math.max(0, ball.goalCooldown - dt);
+      ball.goalCooldown = Math.max(0, ball.goalCooldown - matchDt);
       if (ball.goalCooldown === 0) {
         ball.x = stad.ballStart[0];
         ball.y = 0.28;
@@ -8221,10 +8354,10 @@ export class DestroyerEngine {
         ball.vz = 0;
       }
     } else {
-      ball.vy -= 18.0 * dt;
-      ball.x += ball.vx * dt;
-      ball.y += ball.vy * dt;
-      ball.z += ball.vz * dt;
+      ball.vy -= 18.0 * matchDt;
+      ball.x += ball.vx * matchDt;
+      ball.y += ball.vy * matchDt;
+      ball.z += ball.vz * matchDt;
       if (ball.y <= 0.28) {
         ball.y = 0.28;
         if (ball.vy < -1.4) {
@@ -8232,11 +8365,11 @@ export class DestroyerEngine {
         } else {
           ball.vy = 0;
         }
-        const damp = Math.max(0, 1.0 - dt * 1.75);
+        const damp = Math.max(0, 1.0 - matchDt * 1.75);
         ball.vx *= damp;
         ball.vz *= damp;
       } else {
-        const airDamp = Math.max(0, 1.0 - dt * 0.22);
+        const airDamp = Math.max(0, 1.0 - matchDt * 0.22);
         ball.vx *= airDamp;
         ball.vz *= airDamp;
       }
@@ -8337,8 +8470,8 @@ export class DestroyerEngine {
     }
 
     if (ball.entityId >= 0) {
-      ball.rotX += ball.vz * dt * 2.5;
-      ball.rotZ -= ball.vx * dt * 2.5;
+      ball.rotX += ball.vz * matchDt * 2.5;
+      ball.rotZ -= ball.vx * matchDt * 2.5;
       const sx = Math.sin(ball.rotX * 0.5), cxRot = Math.cos(ball.rotX * 0.5);
       const sz = Math.sin(ball.rotZ * 0.5), czRot = Math.cos(ball.rotZ * 0.5);
       Mat4.fromTRSValues(
@@ -8395,11 +8528,11 @@ export class DestroyerEngine {
 
     for (let i = 0; i < this.stadiumPlayers.length; i++) {
       const sp = this.stadiumPlayers[i];
-      if (sp.ragdollHitCooldown > 0) sp.ragdollHitCooldown = Math.max(0, sp.ragdollHitCooldown - dt);
-      if (sp.kickCooldown > 0) sp.kickCooldown = Math.max(0, sp.kickCooldown - dt);
+      if (sp.ragdollHitCooldown > 0) sp.ragdollHitCooldown = Math.max(0, sp.ragdollHitCooldown - matchDt);
+      if (sp.kickCooldown > 0) sp.kickCooldown = Math.max(0, sp.kickCooldown - matchDt);
 
       if (sp.ragdollActive) {
-        this.stepAndRenderRagdoll(dt, sp, i * 0.31);
+        this.stepAndRenderRagdoll(matchDt, sp, i * 0.31);
         sp.punchTarget.position[0] = sp.ragdollComX;
         sp.punchTarget.position[1] = Math.max(0, sp.ragdollComY - 0.85);
         sp.punchTarget.position[2] = sp.ragdollComZ;
@@ -8456,7 +8589,7 @@ export class DestroyerEngine {
       if (distT > 0.25) {
         sp.rotY = Math.atan2(dx, dz);
         const moveSpd = isPrimaryChaser ? 7.8 : isSecondChaser ? 6.4 : 3.4;
-        const step = Math.min(distT, moveSpd * dt);
+        const step = Math.min(distT, moveSpd * matchDt);
         sp.x += (dx / distT) * step;
         sp.z += (dz / distT) * step;
       } else {

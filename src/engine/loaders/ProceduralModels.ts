@@ -86,6 +86,73 @@ export class ProceduralModels {
   }
 
   /**
+   * Generates a soft-edged conical light shaft mesh aligned along -Y (0 at top emitter, -height at floor base).
+   */
+  static createVolumetricCone(
+    topRadius = 0.25,
+    bottomRadius = 3.5,
+    height = 9.0,
+    segments = 32
+  ): ParsedGLBPrimitive {
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+
+    const rings = 4;
+    const slope = bottomRadius - topRadius;
+    const slantLen = Math.hypot(height, slope) || 1.0;
+    const ny = slope / slantLen;
+    const nr = height / slantLen;
+
+    for (let r = 0; r <= rings; r++) {
+      const v = r / rings; // 0 = emitter top, 1 = ground base
+      const y = -v * height;
+      const rad = topRadius + (bottomRadius - topRadius) * v;
+
+      for (let s = 0; s <= segments; s++) {
+        const u = s / segments;
+        const theta = u * Math.PI * 2;
+        const cosT = Math.cos(theta);
+        const sinT = Math.sin(theta);
+
+        positions.push(cosT * rad, y, sinT * rad);
+        normals.push(cosT * nr, ny, sinT * nr);
+        uvs.push(u, v);
+      }
+    }
+
+    const rowStride = segments + 1;
+    for (let r = 0; r < rings; r++) {
+      for (let s = 0; s < segments; s++) {
+        const i0 = r * rowStride + s;
+        const i1 = i0 + 1;
+        const i2 = i0 + rowStride;
+        const i3 = i2 + 1;
+        indices.push(i0, i2, i1, i1, i2, i3);
+      }
+    }
+
+    return {
+      name: 'Volumetric_Light_Cone',
+      positions: new Float32Array(positions),
+      normals: new Float32Array(normals),
+      uvs: new Float32Array(uvs),
+      indices: new Uint32Array(indices),
+      boundingRadius: Math.max(height, Math.hypot(bottomRadius, height * 0.5)),
+      material: {
+        baseColor: [1.0, 0.92, 0.72, 1.0],
+        emissiveColor: [1.0, 0.86, 0.56, 1.6],
+        roughness: 1.0,
+        metallic: 0.0,
+        ao: 1.0,
+        alphaCutoff: 0.0,
+        flags: 32,
+      },
+    };
+  }
+
+  /**
    * Generates a low-poly reinforced cargo crate mesh centered at [0,0,0] with full side size (default 0.9m)
    */
   static createPhysicsCrate(size = 0.9): ParsedGLBPrimitive {

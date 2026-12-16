@@ -74,18 +74,30 @@ export class FlatEntityManager {
   private gpuJointMatricesBuffer: GPUBuffer | null = null;
 
   // Cached visible indices and mesh instance counts to eliminate per-frame allocations
-  private meshCountsCache = new Uint32Array(256);
-  private meshFirstInstanceCache = new Uint32Array(256);
-  private meshWriteCursorCache = new Uint32Array(256);
-  private meshIsFloorCache = new Uint8Array(256);
+  private static readonly INITIAL_MESH_CAPACITY = 1024;
+  private meshCountsCache = new Uint32Array(FlatEntityManager.INITIAL_MESH_CAPACITY);
+  private meshFirstInstanceCache = new Uint32Array(FlatEntityManager.INITIAL_MESH_CAPACITY);
+  private meshWriteCursorCache = new Uint32Array(FlatEntityManager.INITIAL_MESH_CAPACITY);
+  private meshIsFloorCache = new Uint8Array(FlatEntityManager.INITIAL_MESH_CAPACITY);
+  private meshIsVolumetricCache = new Uint8Array(FlatEntityManager.INITIAL_MESH_CAPACITY);
   private survivorsCache: Uint32Array;
   private survivorMeshCache: Uint16Array;
   private indicesCache: Uint32Array;
+  public indirectBufferVersion = 0;
 
   public lastCulledVisibleCount = 0;
   public lastCulledShadowCasterCount = 0;
   private cachedTotalVertices = 0;
   private cachedTotalTriangles = 0;
+
+  // Dirty tracking to stream only modified 64-entity pages, materials, and indirect args to GPU
+  private static readonly ENTITY_PAGE_SIZE = 64;
+  private static readonly ENTITY_PAGE_SHIFT = 6;
+  private entityDirtyPages: Uint8Array;
+  private dirtyPageMin = 0x7fffffff;
+  private dirtyPageMax = -1;
+  private materialsDirty = true;
+  private indirectArgsDirty = true;
 
   constructor(maxEntities = 50000, maxMaterials = 256, maxJoints = 2048) {
     this.maxEntities = maxEntities;
@@ -95,6 +107,7 @@ export class FlatEntityManager {
     this.survivorsCache = new Uint32Array(maxEntities);
     this.survivorMeshCache = new Uint16Array(maxEntities);
     this.indicesCache = new Uint32Array(Math.max(maxEntities, 65536));
+    this.entityDirtyPages = new Uint8Array(Math.ceil(maxEntities / FlatEntityManager.ENTITY_PAGE_SIZE));
 
     this.entityBufferRaw = new ArrayBuffer(maxEntities * FlatEntityManager.ENTITY_STRIDE_FLOATS * 4);
     this.entityFloatView = new Float32Array(this.entityBufferRaw);
@@ -108,7 +121,9 @@ export class FlatEntityManager {
     this.materialFloatView = new Float32Array(this.materialBufferRaw);
     this.materialUintView = new Uint32Array(this.materialBufferRaw);
 
-    this.indirectCommandsData = new Uint32Array(256 * DRAW_INDEXED_INDIRECT_STRIDE_U32);
+    this.indirectCommandsData = new Uint32Array(
+      FlatEntityManager.INITIAL_MESH_CAPACITY * DRAW_INDEXED_INDIRECT_STRIDE_U32
+    );
     this.jointMatrices = new Float32Array(maxJoints * 16);
 
     // Initialize joint matrices to identity
@@ -146,29 +161,59 @@ export class FlatEntityManager {
     if (this.gpuJointMatricesBuffer) this.gpuJointMatricesBuffer.destroy();
 
     this.gpuEntityBuffer = device.createBuffer({
+      label: 'EntityStorageBuffer',
       size: Math.max(this.entityBufferRaw.byteLength, 1024),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
 
     this.gpuMaterialBuffer = device.createBuffer({
+      label: 'MaterialStorageBuffer',
       size: Math.max(this.materialBufferRaw.byteLength, 1024),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
 
     this.gpuVisibleIndicesBuffer = device.createBuffer({
+      label: 'VisibleIndicesBuffer',
       size: Math.max(192 * 10000 * 4, this.maxEntities * 4, 1024),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
 
     this.gpuIndirectArgsBuffer = device.createBuffer({
+      label: 'IndirectArgsBuffer',
       size: Math.max(this.indirectCommandsData.byteLength, 1024),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST,
     });
+    this.indirectBufferVersion++;
 
     this.gpuJointMatricesBuffer = device.createBuffer({
+      label: 'JointMatricesBuffer',
       size: Math.max(this.jointMatrices.byteLength, 1024),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
+
+    this.markAllEntitiesDirty();
+    this.materialsDirty = true;
+    this.indirectArgsDirty = true;
+  }
+
+  public markEntityDirty(id: number): void {
+    if (id < 0 || id >= this.maxEntities) return;
+    const page = id >> FlatEntityManager.ENTITY_PAGE_SHIFT;
+    this.entityDirtyPages[page] = 1;
+    if (page < this.dirtyPageMin) this.dirtyPageMin = page;
+    if (page > this.dirtyPageMax) this.dirtyPageMax = page;
+  }
+
+  public markAllEntitiesDirty(): void {
+    if (this.activeEntityCount <= 0) {
+      this.dirtyPageMin = 0x7fffffff;
+      this.dirtyPageMax = -1;
+      return;
+    }
+    const maxPage = (this.activeEntityCount - 1) >> FlatEntityManager.ENTITY_PAGE_SHIFT;
+    this.entityDirtyPages.fill(1, 0, maxPage + 1);
+    this.dirtyPageMin = 0;
+    this.dirtyPageMax = maxPage;
   }
 
   uploadToGPU(device: GPUDevice): void {
@@ -177,22 +222,74 @@ export class FlatEntityManager {
     }
 
     const activeBytes = this.activeEntityCount * FlatEntityManager.ENTITY_STRIDE_FLOATS * 4;
-    if (activeBytes > 0) {
-      device.queue.writeBuffer(this.gpuEntityBuffer, 0, this.entityBufferRaw, 0, activeBytes);
+    if (activeBytes > 0 && this.dirtyPageMax >= this.dirtyPageMin) {
+      const pageBytes = FlatEntityManager.ENTITY_PAGE_SIZE * FlatEntityManager.ENTITY_STRIDE_FLOATS * 4;
+      const dirty = this.entityDirtyPages;
+      const minP = this.dirtyPageMin;
+      const maxP = Math.min(this.dirtyPageMax, dirty.length - 1);
+      let runStart = -1;
+
+      for (let p = minP; p <= maxP; p++) {
+        if (dirty[p] !== 0) {
+          dirty[p] = 0;
+          if (runStart < 0) runStart = p;
+        } else if (runStart >= 0) {
+          const startByte = runStart * pageBytes;
+          const endByte = Math.min(activeBytes, p * pageBytes);
+          if (endByte > startByte) {
+            device.queue.writeBuffer(this.gpuEntityBuffer, startByte, this.entityBufferRaw, startByte, endByte - startByte);
+          }
+          runStart = -1;
+        }
+      }
+      if (runStart >= 0) {
+        const startByte = runStart * pageBytes;
+        const endByte = Math.min(activeBytes, (maxP + 1) * pageBytes);
+        if (endByte > startByte) {
+          device.queue.writeBuffer(this.gpuEntityBuffer, startByte, this.entityBufferRaw, startByte, endByte - startByte);
+        }
+      }
+      this.dirtyPageMin = 0x7fffffff;
+      this.dirtyPageMax = -1;
     }
 
-    const matBytes = this.materialCount * FlatEntityManager.MATERIAL_STRIDE_FLOATS * 4;
-    if (matBytes > 0) {
-      device.queue.writeBuffer(this.gpuMaterialBuffer, 0, this.materialBufferRaw, 0, matBytes);
+    if (this.materialsDirty) {
+      const matBytes = Math.min(
+        this.materialCount * FlatEntityManager.MATERIAL_STRIDE_FLOATS * 4,
+        this.gpuMaterialBuffer.size
+      );
+      if (matBytes > 0) {
+        device.queue.writeBuffer(this.gpuMaterialBuffer, 0, this.materialBufferRaw, 0, matBytes);
+      }
+      this.materialsDirty = false;
     }
 
-    const cmdBytes = this.meshRegistry.length * DRAW_INDEXED_INDIRECT_STRIDE_BYTES;
-    if (cmdBytes > 0) {
-      device.queue.writeBuffer(this.gpuIndirectArgsBuffer, 0, this.indirectCommandsData.buffer, 0, cmdBytes);
+    if (this.indirectArgsDirty) {
+      const cmdBytes = this.meshRegistry.length * DRAW_INDEXED_INDIRECT_STRIDE_BYTES;
+      if (cmdBytes > this.gpuIndirectArgsBuffer.size) {
+        try {
+          this.gpuIndirectArgsBuffer.destroy();
+        } catch {
+          // ignore
+        }
+        this.gpuIndirectArgsBuffer = device.createBuffer({
+          label: 'IndirectArgsBuffer',
+          size: Math.max(cmdBytes, this.indirectCommandsData.byteLength, 1024),
+          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST,
+        });
+        this.indirectBufferVersion++;
+      }
+      if (cmdBytes > 0) {
+        device.queue.writeBuffer(this.gpuIndirectArgsBuffer, 0, this.indirectCommandsData.buffer, 0, cmdBytes);
+      }
+      this.indirectArgsDirty = false;
     }
 
     if (this.totalJointsCount > 0) {
-      device.queue.writeBuffer(this.gpuJointMatricesBuffer, 0, this.jointMatrices.buffer, 0, this.totalJointsCount * 16 * 4);
+      const jointBytes = Math.min(this.totalJointsCount * 16 * 4, this.gpuJointMatricesBuffer.size);
+      if (jointBytes > 0) {
+        device.queue.writeBuffer(this.gpuJointMatricesBuffer, 0, this.jointMatrices.buffer, 0, jointBytes);
+      }
     }
   }
 
@@ -351,6 +448,11 @@ export class FlatEntityManager {
     return this.meshIsFloorCache[meshId] !== 0;
   }
 
+  isVolumetricMesh(meshId: number): boolean {
+    if (meshId < 0 || meshId >= this.meshIsVolumetricCache.length) return false;
+    return this.meshIsVolumetricCache[meshId] !== 0;
+  }
+
   getEntityBuffer(): GPUBuffer {
     return this.gpuEntityBuffer!;
   }
@@ -421,10 +523,17 @@ export class FlatEntityManager {
       const nextFloor = new Uint8Array(nextCap);
       nextFloor.set(this.meshIsFloorCache);
       this.meshIsFloorCache = nextFloor;
+
+      const nextVol = new Uint8Array(nextCap);
+      nextVol.set(this.meshIsVolumetricCache);
+      this.meshIsVolumetricCache = nextVol;
     }
 
     const lowerName = mesh.name.toLowerCase();
+    const isVolumetric = lowerName.includes('volumetric');
+    this.meshIsVolumetricCache[id] = isVolumetric ? 1 : 0;
     this.meshIsFloorCache[id] =
+      isVolumetric ||
       lowerName.includes('floor') ||
       lowerName.includes('ground') ||
       lowerName.includes('cloud') ||
@@ -458,6 +567,7 @@ export class FlatEntityManager {
     this.indirectCommandsData[cmdOffset + 2] = mesh.firstIndex;
     this.indirectCommandsData[cmdOffset + 3] = mesh.baseVertex;
     this.indirectCommandsData[cmdOffset + 4] = id * 10000;
+    this.indirectArgsDirty = true;
 
     return id;
   }
@@ -488,6 +598,7 @@ export class FlatEntityManager {
     this.materialFloatView[offset + 13] = mat.atlasRect?.[0] ?? 0;
     this.materialFloatView[offset + 14] = mat.atlasRect?.[1] ?? 0;
     this.materialFloatView[offset + 15] = mat.atlasRect?.[2] ?? 1;
+    this.materialsDirty = true;
 
     return id;
   }
@@ -557,6 +668,7 @@ export class FlatEntityManager {
       this.materialFloatView[offset + 14] = mat.atlasRect[1];
       this.materialFloatView[offset + 15] = mat.atlasRect[2];
     }
+    this.materialsDirty = true;
   }
 
   addEntity(params: AddEntityParams): number {
@@ -581,6 +693,7 @@ export class FlatEntityManager {
     this.entityUintView[eOffset + 21] = params.materialId ?? 0;
     this.entityUintView[eOffset + 22] = params.flags ?? 1;
     this.entityUintView[eOffset + 23] = params.animOffset ?? 0;
+    this.markEntityDirty(id);
 
     this.entityRecords.push({
       id,
@@ -619,12 +732,14 @@ export class FlatEntityManager {
     fView[eOffset + 17] = posY;
     fView[eOffset + 18] = posZ;
     fView[eOffset + 19] = boundingRadius;
+    this.markEntityDirty(id);
   }
 
   deleteSingleEntity(id: number): void {
     if (id < this.activeEntityCount) {
       const eOffset = id * FlatEntityManager.ENTITY_STRIDE_FLOATS;
       this.entityUintView[eOffset + 22] = 0;
+      this.markEntityDirty(id);
       this.entityRecords = this.entityRecords.filter((r) => r.id !== id);
       this.lightRecords = this.lightRecords.filter((l) => l.entityId !== id);
     }
@@ -633,11 +748,11 @@ export class FlatEntityManager {
   setEntityVisible(id: number, visible: boolean): void {
     if (id < 0 || id >= this.nextEntityId) return;
     const eOffset = id * FlatEntityManager.ENTITY_STRIDE_FLOATS;
-    if (visible) {
-      this.entityUintView[eOffset + 22] |= 1;
-    } else {
-      this.entityUintView[eOffset + 22] &= ~1;
-    }
+    const prevFlags = this.entityUintView[eOffset + 22];
+    const nextFlags = visible ? (prevFlags | 1) : (prevFlags & ~1);
+    if (nextFlags === prevFlags) return;
+    this.entityUintView[eOffset + 22] = nextFlags;
+    this.markEntityDirty(id);
     const rec = this.entityRecords[id];
     if (rec && rec.id === id) {
       rec.isActive = visible;
@@ -646,12 +761,18 @@ export class FlatEntityManager {
 
   setEntityAnimOffset(id: number, animOffset: number): void {
     if (id < 0 || id >= this.nextEntityId) return;
-    this.entityUintView[id * FlatEntityManager.ENTITY_STRIDE_FLOATS + 23] = animOffset;
+    const idx = id * FlatEntityManager.ENTITY_STRIDE_FLOATS + 23;
+    if (this.entityUintView[idx] === animOffset) return;
+    this.entityUintView[idx] = animOffset;
+    this.markEntityDirty(id);
   }
 
   setEntityMaterialId(id: number, materialId: number): void {
     if (id < 0 || id >= this.nextEntityId) return;
-    this.entityUintView[id * FlatEntityManager.ENTITY_STRIDE_FLOATS + 21] = materialId;
+    const idx = id * FlatEntityManager.ENTITY_STRIDE_FLOATS + 21;
+    if (this.entityUintView[idx] === materialId) return;
+    this.entityUintView[idx] = materialId;
+    this.markEntityDirty(id);
   }
 
   isEntityVisible(id: number): boolean {
@@ -698,6 +819,7 @@ export class FlatEntityManager {
       castShadows: true,
       name: `${record.name || 'Entity'}_copy`,
     });
+    this.markEntityDirty(newId);
 
     return newId;
   }
@@ -720,5 +842,11 @@ export class FlatEntityManager {
     this.meshCountsCache.fill(0);
     this.meshFirstInstanceCache.fill(0);
     this.meshIsFloorCache.fill(0);
+    this.meshIsVolumetricCache.fill(0);
+    this.entityDirtyPages.fill(0);
+    this.dirtyPageMin = 0x7fffffff;
+    this.dirtyPageMax = -1;
+    this.materialsDirty = true;
+    this.indirectArgsDirty = true;
   }
 }

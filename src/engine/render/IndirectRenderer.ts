@@ -19,6 +19,7 @@ export interface RendererOptions {
   enableSubgroups: boolean;
   enableCulling: boolean;
   cullDistance?: number;
+  enableMobileOptimizations?: boolean;
 }
 
 export class IndirectRenderer {
@@ -30,11 +31,13 @@ export class IndirectRenderer {
 
   // Pipelines
   private renderPipeline: GPURenderPipeline | null = null;
+  private volumetricPipeline: GPURenderPipeline | null = null;
   private cullingPipeline: GPUComputePipeline | null = null;
   private shadowPipeline: GPURenderPipeline | null = null;
 
   // Bind groups
   private renderBindGroup: GPUBindGroup | null = null;
+  private volumetricBindGroup: GPUBindGroup | null = null;
   private cullingBindGroup: GPUBindGroup | null = null;
   private shadowBindGroup: GPUBindGroup | null = null;
 
@@ -58,6 +61,7 @@ export class IndirectRenderer {
     indirectArgsBuffer: GPUBuffer;
     jointMatricesBuffer: GPUBuffer;
   } | null = null;
+  private lastIndirectBufferVersion = -1;
 
   // Shadow Map (2048x2048)
   private shadowDepthTexture: GPUTexture | null = null;
@@ -65,8 +69,12 @@ export class IndirectRenderer {
   public lightViewProjMatrix = new Float32Array(16);
 
   // Settings
+  public isMobile = false;
   public cullingEnabled = true;
   public cullDistance = 240.0;
+  public shadowUpdateInterval = 1;
+  private shadowFrameCounter = 0;
+  private shadowClearedOnce = false;
   public subgroupsActive = false;
   public bloomEnabled = true;
   public ssrEnabled = false;
@@ -152,24 +160,77 @@ export class IndirectRenderer {
   async initPipelines(options: RendererOptions): Promise<void> {
     this.device = this.deviceManager.getDevice();
     this.context = this.deviceManager.getContext();
+    this.isMobile = !!options.enableMobileOptimizations;
     this.cullingEnabled = options.enableCulling;
-    this.cullDistance = options.cullDistance ?? 240.0;
+    this.cullDistance = options.cullDistance ?? (this.isMobile ? 125.0 : 240.0);
+    this.shadowUpdateInterval = this.isMobile ? 2 : 1;
 
     // Create textures & samplers
     this.createDefaultTexture();
     this.createShadowResources();
     this.createUniformBuffers();
 
-    // Compile WGSL Shaders
+    // Compile WGSL Shaders and verify diagnostics before creating pipelines
+    const assertShaderCompiled = async (module: GPUShaderModule, label: string): Promise<void> => {
+      if (typeof module.getCompilationInfo !== 'function') return;
+      let info: GPUCompilationInfo;
+      try {
+        info = await module.getCompilationInfo();
+      } catch (infoErr: any) {
+        console.warn(`[WGSL Info] Skipped for ${label}:`, infoErr?.message || infoErr);
+        return;
+      }
+      const errors: string[] = [];
+      for (const msg of info.messages) {
+        const loc = `${label}:${msg.lineNum}:${msg.linePos}`;
+        if (msg.type === 'error') {
+          console.error(`[WGSL Error] ${loc}: ${msg.message}`);
+          errors.push(`${loc} - ${msg.message}`);
+        } else if (msg.type === 'warning') {
+          console.warn(`[WGSL Warning] ${loc}: ${msg.message}`);
+        }
+      }
+      if (errors.length > 0) {
+        throw new Error(`WGSL compilation failed (${label}): ${errors[0]}`);
+      }
+    };
+
+    const pushValidationScope = (dev: GPUDevice): boolean => {
+      try {
+        dev.pushErrorScope('validation');
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const popValidationScope = async (dev: GPUDevice, pushed: boolean): Promise<GPUError | null> => {
+      if (!pushed) return null;
+      try {
+        return await dev.popErrorScope();
+      } catch (popErr: any) {
+        // Chromium/Dawn rejects popErrorScope with OperationError ("Instance dropped in popErrorScope")
+        // during headless/driver instance teardown; treat scope-pop failure safely unless device is still active.
+        console.warn('WebGPU popErrorScope skipped:', popErr?.message || popErr);
+        return null;
+      }
+    };
+
     const renderModule = this.device.createShaderModule({
       label: 'RenderPipelineModule',
       code: RENDER_PIPELINE_WGSL,
     });
-
     const shadowModule = this.device.createShaderModule({
       label: 'ShadowPipelineModule',
       code: SHADOW_PIPELINE_WGSL,
     });
+
+    await Promise.all([
+      assertShaderCompiled(renderModule, 'RenderPipelineModule'),
+      assertShaderCompiled(shadowModule, 'ShadowPipelineModule'),
+    ]);
+
+    if (this.deviceManager.isDeviceLost) return;
 
     // Vertex Buffer Layout (22 floats = 88 bytes per vertex)
     const vertexBufferLayout: GPUVertexBufferLayout = {
@@ -185,7 +246,8 @@ export class IndirectRenderer {
       ],
     };
 
-    // 1. Main PBR Render Pipeline
+    // 1. Main PBR Render Pipeline + 2. Real-Time Directional Shadow Pipeline inside validation scope
+    const renderScopePushed = pushValidationScope(this.device);
     this.renderPipeline = this.device.createRenderPipeline({
       label: 'DestroyerRenderPipeline',
       layout: 'auto',
@@ -217,7 +279,6 @@ export class IndirectRenderer {
       },
     });
 
-    // 2. Real-Time Directional Shadow Pipeline
     this.shadowPipeline = this.device.createRenderPipeline({
       label: 'DestroyerShadowPipeline',
       layout: 'auto',
@@ -237,6 +298,59 @@ export class IndirectRenderer {
       },
     });
 
+    this.volumetricPipeline = this.device.createRenderPipeline({
+      label: 'DestroyerVolumetricPipeline',
+      layout: 'auto',
+      vertex: {
+        module: renderModule,
+        entryPoint: 'vs_main',
+        buffers: [vertexBufferLayout],
+      },
+      fragment: {
+        module: renderModule,
+        entryPoint: 'fs_volumetric',
+        targets: [
+          {
+            format: this.deviceManager.getFormat(),
+            blend: {
+              color: {
+                srcFactor: 'src-alpha',
+                dstFactor: 'one',
+                operation: 'add',
+              },
+              alpha: {
+                srcFactor: 'one',
+                dstFactor: 'one',
+                operation: 'add',
+              },
+            },
+          },
+        ],
+      },
+      primitive: {
+        topology: 'triangle-list',
+        cullMode: 'none',
+      },
+      depthStencil: {
+        depthWriteEnabled: false,
+        depthCompare: 'less',
+        format: 'depth24plus',
+      },
+      multisample: {
+        count: 1,
+      },
+    });
+
+    const pipelineValidationErr = await popValidationScope(this.device, renderScopePushed);
+    if (pipelineValidationErr) {
+      this.renderPipeline = null;
+      this.shadowPipeline = null;
+      this.volumetricPipeline = null;
+      throw new Error(`Render pipeline validation failed: ${pipelineValidationErr.message}`);
+    }
+
+    if (this.deviceManager.isDeviceLost) return;
+
     // 3. Compute Culling Pipeline (uses SIMD Subgroups shader when device supports 'subgroups')
     const canUseSubgroups =
       options.enableSubgroups && this.device.features.has('subgroups' as GPUFeatureName);
@@ -248,6 +362,7 @@ export class IndirectRenderer {
           label: 'CullingSubgroupsComputeModule',
           code: CULLING_SUBGROUPS_WGSL,
         });
+        await assertShaderCompiled(subgroupCullingModule, 'CullingSubgroupsComputeModule');
         this.cullingPipeline = await this.device.createComputePipelineAsync({
           label: 'DestroyerSubgroupsCullingPipeline',
           layout: 'auto',
@@ -262,11 +377,16 @@ export class IndirectRenderer {
       }
     }
 
+    if (this.deviceManager.isDeviceLost) return;
+
     if (!this.subgroupsActive) {
       const cullingModule = this.device.createShaderModule({
         label: 'CullingComputeModule',
         code: CULLING_STANDARD_WGSL,
       });
+      await assertShaderCompiled(cullingModule, 'CullingComputeModule');
+      if (this.deviceManager.isDeviceLost) return;
+      const cullScopePushed = pushValidationScope(this.device);
       this.cullingPipeline = this.device.createComputePipeline({
         label: 'DestroyerCullingPipeline',
         layout: 'auto',
@@ -275,6 +395,10 @@ export class IndirectRenderer {
           entryPoint: 'main',
         },
       });
+      const cullValidationErr = await popValidationScope(this.device, cullScopePushed);
+      if (cullValidationErr) {
+        throw new Error(`Compute culling pipeline validation failed: ${cullValidationErr.message}`);
+      }
     }
   }
 
@@ -361,13 +485,16 @@ export class IndirectRenderer {
       try { this.shadowDepthTexture.destroy(); } catch { /* ignore */ }
     }
 
+    const shadowRes = this.isMobile ? 512 : 1024;
     this.shadowDepthTexture = this.device.createTexture({
-      size: [1024, 1024, 1],
+      size: [shadowRes, shadowRes, 1],
       format: 'depth24plus',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     });
     this.shadowDepthView = this.shadowDepthTexture.createView();
     this.shadowDepthAttachment.view = this.shadowDepthView;
+    this.shadowClearedOnce = false;
+    this.shadowFrameCounter = 0;
 
     this.shadowSampler = this.device.createSampler({
       compare: 'less',
@@ -675,6 +802,7 @@ export class IndirectRenderer {
       indirectArgsBuffer,
       jointMatricesBuffer,
     };
+    this.lastIndirectBufferVersion = this.entityManager.indirectBufferVersion;
 
     const activeDiffuseTex = this.customDiffuseTexture || this.defaultWhiteTexture!;
 
@@ -715,6 +843,20 @@ export class IndirectRenderer {
         ],
       });
     }
+
+    if (this.volumetricPipeline) {
+      this.volumetricBindGroup = this.device.createBindGroup({
+        layout: this.volumetricPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.cameraUniformBuffer! } },
+          { binding: 1, resource: { buffer: this.engineParamsBuffer! } },
+          { binding: 2, resource: { buffer: entityStorageBuffer } },
+          { binding: 3, resource: { buffer: materialStorageBuffer } },
+          { binding: 4, resource: { buffer: visibleIndicesBuffer } },
+          { binding: 5, resource: { buffer: jointMatricesBuffer } },
+        ],
+      });
+    }
   }
 
   render(timeSeconds: number, stats: Partial<EngineStats>): void {
@@ -728,6 +870,20 @@ export class IndirectRenderer {
       !this.indexBuffer
     ) {
       return;
+    }
+
+    if (
+      this.boundStorageBuffers &&
+      this.entityManager.indirectBufferVersion !== this.lastIndirectBufferVersion
+    ) {
+      const b = this.boundStorageBuffers;
+      this.updateBindGroups(
+        b.entityStorageBuffer,
+        b.materialStorageBuffer,
+        b.visibleIndicesBuffer,
+        this.entityManager.getIndirectArgsBuffer(),
+        b.jointMatricesBuffer
+      );
     }
 
     try {
@@ -766,32 +922,40 @@ export class IndirectRenderer {
 
       const renderStart = cullEnd;
 
-      // 2. Calculate Directional Light View-Projection Matrix (follows camera target, snapped to texel grid)
-      const lx = this.lightDir[0], ly = this.lightDir[1], lz = this.lightDir[2];
-      const len = Math.hypot(lx, ly, lz) || 1;
-      const ndx = lx / len, ndy = ly / len, ndz = lz / len;
+      const shouldUpdateShadow =
+        !this.isMobile ||
+        !this.shadowClearedOnce ||
+        this.shadowFrameCounter % this.shadowUpdateInterval === 0;
+      this.shadowFrameCounter++;
 
-      const shadowSnap = 2.0;
-      const focX = Math.round(this.camera.target[0] / shadowSnap) * shadowSnap;
-      const focZ = Math.round(this.camera.target[2] / shadowSnap) * shadowSnap;
-      const lightDist = 90;
+      // 2. Calculate Directional Light View-Projection Matrix (kept in sync with the shadow pass cadence)
+      if (shouldUpdateShadow) {
+        const lx = this.lightDir[0], ly = this.lightDir[1], lz = this.lightDir[2];
+        const len = Math.hypot(lx, ly, lz) || 1;
+        const ndx = lx / len, ndy = ly / len, ndz = lz / len;
 
-      Mat4.lookAtXYZ(
-        focX - ndx * lightDist,
-        -ndy * lightDist,
-        focZ - ndz * lightDist,
-        focX,
-        0,
-        focZ,
-        0,
-        1,
-        0,
-        this.lightViewMatrix
-      );
+        const shadowSnap = 2.0;
+        const focX = Math.round(this.camera.target[0] / shadowSnap) * shadowSnap;
+        const focZ = Math.round(this.camera.target[2] / shadowSnap) * shadowSnap;
+        const lightDist = 90;
 
-      const orthoSpan = 70;
-      Mat4.ortho(-orthoSpan, orthoSpan, -orthoSpan, orthoSpan, 1.0, 200.0, this.lightProjMatrix);
-      Mat4.multiply(this.lightProjMatrix, this.lightViewMatrix, this.lightViewProjMatrix);
+        Mat4.lookAtXYZ(
+          focX - ndx * lightDist,
+          -ndy * lightDist,
+          focZ - ndz * lightDist,
+          focX,
+          0,
+          focZ,
+          0,
+          1,
+          0,
+          this.lightViewMatrix
+        );
+
+        const orthoSpan = 70;
+        Mat4.ortho(-orthoSpan, orthoSpan, -orthoSpan, orthoSpan, 1.0, 200.0, this.lightProjMatrix);
+        Mat4.multiply(this.lightProjMatrix, this.lightViewMatrix, this.lightViewProjMatrix);
+      }
 
       // 3. Update Camera Uniforms (96 floats = 384 bytes, zero allocation)
       this.camUniformsData.set(this.camera.viewProjMatrix, 0);
@@ -806,7 +970,7 @@ export class IndirectRenderer {
       this.camUniformsU32[92] = this.cullingEnabled ? 1 : 0;
       this.camUniformsU32[93] = this.entityManager.activeEntityCount;
       this.camUniformsData[94] = this.cullDistance;
-      this.camUniformsU32[95] = 0;
+      this.camUniformsU32[95] = this.isMobile ? 1 : 0;
 
       this.device.queue.writeBuffer(
         this.cameraUniformBuffer!,
@@ -857,8 +1021,8 @@ export class IndirectRenderer {
       const meshCount = this.entityManager.meshCount;
       const commandEncoder = this.device.createCommandEncoder();
 
-      // 5. Real-Time Directional Shadow Map Pass (skip all draws when 0 shadow casters visible!)
-      if (this.shadowDepthTexture && this.shadowDepthView && this.shadowBindGroup) {
+      // 5. Real-Time Directional Shadow Map Pass (skip when throttled on mobile or 0 shadow casters visible)
+      if (shouldUpdateShadow && this.shadowDepthTexture && this.shadowDepthView && this.shadowBindGroup) {
         const shadowPass = commandEncoder.beginRenderPass(this.shadowPassDesc);
         if (this.entityManager.lastCulledShadowCasterCount > 0) {
           shadowPass.setPipeline(this.shadowPipeline);
@@ -877,6 +1041,7 @@ export class IndirectRenderer {
           }
         }
         shadowPass.end();
+        this.shadowClearedOnce = true;
       }
 
       // 6. Main PBR Render Pass directly to swapchain (only draws meshes with visible instances > 0)
@@ -889,14 +1054,36 @@ export class IndirectRenderer {
       renderPass.setIndexBuffer(this.indexBuffer, 'uint32');
 
       let issuedDrawCalls = 0;
+      let hasVolumetric = false;
       for (let i = 0; i < meshCount; i++) {
         const count = this.entityManager.getMeshEntityCount(i);
         if (count === 0) continue;
+        if (this.entityManager.isVolumetricMesh(i)) {
+          hasVolumetric = true;
+          continue;
+        }
         const mesh = this.entityManager.getMesh(i);
         if (mesh) {
           const firstInst = this.entityManager.getMeshFirstInstance(i);
           renderPass.drawIndexed(mesh.indexCount, count, mesh.firstIndex, mesh.baseVertex, firstInst);
           issuedDrawCalls++;
+        }
+      }
+
+      // 7. Additive 3D Volumetric Light Beams (rendered over opaque depth buffer)
+      if (hasVolumetric && this.volumetricPipeline && this.volumetricBindGroup) {
+        renderPass.setPipeline(this.volumetricPipeline);
+        renderPass.setBindGroup(0, this.volumetricBindGroup);
+        for (let i = 0; i < meshCount; i++) {
+          if (!this.entityManager.isVolumetricMesh(i)) continue;
+          const count = this.entityManager.getMeshEntityCount(i);
+          if (count === 0) continue;
+          const mesh = this.entityManager.getMesh(i);
+          if (mesh) {
+            const firstInst = this.entityManager.getMeshFirstInstance(i);
+            renderPass.drawIndexed(mesh.indexCount, count, mesh.firstIndex, mesh.baseVertex, firstInst);
+            issuedDrawCalls++;
+          }
         }
       }
 

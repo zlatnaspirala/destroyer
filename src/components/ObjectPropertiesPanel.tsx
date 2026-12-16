@@ -146,6 +146,7 @@ export const ObjectPropertiesPanel: React.FC<ObjectPropertiesPanelProps> = ({
     f32[offset + 16] = newPx;
     f32[offset + 17] = newPy;
     f32[offset + 18] = newPz;
+    entityManager.markEntityDirty(id);
 
     onUpdate();
   };

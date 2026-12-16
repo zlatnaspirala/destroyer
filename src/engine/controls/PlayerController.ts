@@ -152,14 +152,16 @@ export class PlayerController {
     });
 
     window.addEventListener('blur', () => {
-      this.keys = {};
+      for (const k in this.keys) {
+        this.keys[k] = false;
+      }
     });
   }
 
   public findNearestVehicleIndex(maxRange = 4.4): number {
     const vehicles = this.engine.vehicles;
     let bestIdx = -1;
-    let bestDist = maxRange;
+    let bestDistSq = maxRange * maxRange;
     const px = this.position[0];
     const py = this.position[1];
     const pz = this.position[2];
@@ -167,9 +169,11 @@ export class PlayerController {
     for (let i = 0; i < vehicles.length; i++) {
       const v = vehicles[i];
       if (Math.abs(py - v.position[1]) > 2.6) continue;
-      const d = Math.hypot(px - v.position[0], pz - v.position[2]);
-      if (d < bestDist) {
-        bestDist = d;
+      const dx = px - v.position[0];
+      const dz = pz - v.position[2];
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
         bestIdx = i;
       }
     }
@@ -646,8 +650,8 @@ export class PlayerController {
           }
           if (hitRes.hitPoliceCar) {
             this.engine.onPoliceCarPunched();
-          } else if (hitRes.hitCount > 0) {
-            this.engine.onPlayerPunchWitnessCheck(this.position, hitRes.hitNPCIds.length > 0);
+          } else if (hitRes.hitNPCIds.length > 0) {
+            this.engine.onPlayerPunchWitnessCheck(this.position, true);
           }
         }
       }

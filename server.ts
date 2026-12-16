@@ -6,7 +6,20 @@ import path from 'path';
 
 const app = express();
 const server = createServer(app);
-const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({ noServer: true });
+
+server.on('upgrade', (req, socket, head) => {
+  try {
+    const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    if (pathname === '/ws') {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
+    }
+  } catch {
+    socket.destroy();
+  }
+});
 
 wss.on('error', error => {
   console.error('[WSS Server Error]:', error);
@@ -191,6 +204,12 @@ wss.on('connection', ws => {
 });
 
 async function start() {
+  app.use('/cache-worker.js', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Service-Worker-Allowed', '/');
+    next();
+  });
+
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
@@ -201,9 +220,35 @@ async function start() {
       });
     });
   } else {
+    app.get('/dev-sw.js', (_req, res) => {
+      res
+        .type('application/javascript')
+        .set('Cache-Control', 'no-store, max-age=0')
+        .send(
+          [
+            "self.addEventListener('install', () => { self.skipWaiting(); });",
+            "self.addEventListener('activate', (event) => {",
+            '  event.waitUntil(',
+            "    caches.keys().then((keys) => Promise.all(keys.filter((k) => k.indexOf('workbox-') === 0).map((k) => caches.delete(k))))",
+            '      .then(() => self.registration.unregister())',
+            '      .then(() => self.clients.claim())',
+            '  );',
+            '});',
+          ].join('\n')
+        );
+    });
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+        allowedHosts: true,
+        watch: {
+          ignored: ['**/*'],
+        },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

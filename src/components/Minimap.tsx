@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Compass, Map as MapIcon } from 'lucide-react';
+import { isMobileBrowser } from '../engine/DestroyerEngine';
 import { MinimapSnapshot } from '../engine/core/Types';
 
 interface MinimapProps {
@@ -27,20 +28,34 @@ export const Minimap: React.FC<MinimapProps> = ({
 
   useEffect(() => {
     let rafId = 0;
+    const mobile = isMobileBrowser();
+    const minDrawIntervalMs = mobile ? 100 : 40;
+    let lastDrawTime = 0;
+    let cachedConeGrad: CanvasGradient | null = null;
+    let cachedConeScale = -1;
+    let cachedFontPx = -1;
+    let cachedFontStr = '';
 
     const renderFrame = (nowMs: number) => {
+      if (nowMs - lastDrawTime < minDrawIntervalMs) {
+        rafId = requestAnimationFrame(renderFrame);
+        return;
+      }
+      lastDrawTime = nowMs;
+
       const canvas = canvasRef.current;
       const snap = getSnapshot();
       if (canvas && snap) {
         const rect = canvas.getBoundingClientRect();
         const cssW = Math.max(120, Math.round(rect.width || 168));
         const cssH = Math.max(120, Math.round(rect.height || 168));
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const dpr = mobile ? 1 : Math.min(window.devicePixelRatio || 1, 2);
         const targetW = Math.round(cssW * dpr);
         const targetH = Math.round(cssH * dpr);
         if (canvas.width !== targetW || canvas.height !== targetH) {
           canvas.width = targetW;
           canvas.height = targetH;
+          cachedConeGrad = null;
         }
 
         const ctx = canvas.getContext('2d');
@@ -193,13 +208,23 @@ export const Minimap: React.FC<MinimapProps> = ({
           ctx.lineTo(318, 68);
           ctx.stroke();
 
-          // 3. Landmark Labels (upright in world or inverse-rotated in radar)
+          // 3. Landmark Labels (upright in world or inverse-rotated in radar; culled outside radar radius)
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          const fontPx = Math.max(7.5, Math.min(10, (isFull ? 8.5 : 9) / scale));
-          ctx.font = `700 ${fontPx}px ui-monospace, SFMono-Regular, monospace`;
+          const fontPx = Math.round(Math.max(7.5, Math.min(10, (isFull ? 8.5 : 9) / scale)) * 10) * 0.1;
+          if (fontPx !== cachedFontPx) {
+            cachedFontPx = fontPx;
+            cachedFontStr = `700 ${fontPx}px ui-monospace, SFMono-Regular, monospace`;
+          }
+          ctx.font = cachedFontStr;
+          const radarLabelCutoffSq = 135 * 135;
           for (let i = 0; i < snap.landmarks.length; i++) {
             const lm = snap.landmarks[i];
+            if (!isFull) {
+              const dx = lm.x - snap.playerX;
+              const dz = lm.z - snap.playerZ;
+              if (dx * dx + dz * dz > radarLabelCutoffSq) continue;
+            }
             ctx.save();
             ctx.translate(lm.x, lm.z);
             if (!isFull) ctx.rotate(-snap.camTheta);
@@ -259,10 +284,13 @@ export const Minimap: React.FC<MinimapProps> = ({
           // Camera FOV wedge (-Z forward at theta=0; world theta increases CW around +Y -> screen rotate -camTheta)
           ctx.save();
           ctx.rotate(-snap.camTheta);
-          const coneGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, 26 / scale);
-          coneGrad.addColorStop(0, 'rgba(34, 211, 238, 0.28)');
-          coneGrad.addColorStop(1, 'rgba(34, 211, 238, 0.0)');
-          ctx.fillStyle = coneGrad;
+          if (!cachedConeGrad || Math.abs(scale - cachedConeScale) > 1e-4) {
+            cachedConeScale = scale;
+            cachedConeGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, 26 / scale);
+            cachedConeGrad.addColorStop(0, 'rgba(34, 211, 238, 0.28)');
+            cachedConeGrad.addColorStop(1, 'rgba(34, 211, 238, 0.0)');
+          }
+          ctx.fillStyle = cachedConeGrad;
           ctx.beginPath();
           ctx.moveTo(0, 0);
           ctx.arc(0, 0, 26 / scale, -Math.PI * 0.5 - 0.42, -Math.PI * 0.5 + 0.42);
@@ -325,12 +353,15 @@ export const Minimap: React.FC<MinimapProps> = ({
 
   const showStadiumScore =
     currentDistrict === 'Metro Arena Stadium' || stadiumScoreHome > 0 || stadiumScoreAway > 0;
+  const isMobile = isMobileBrowser();
 
   return (
     <div
       onPointerDown={(e) => e.stopPropagation()}
       onTouchStart={(e) => e.stopPropagation()}
-      className={`w-40 sm:w-48 bg-zinc-950/90 border border-zinc-700/80 rounded-lg shadow-2xl backdrop-blur-md overflow-hidden select-none pointer-events-auto ${className}`}
+      className={`w-40 sm:w-48 border border-zinc-700/80 rounded-lg shadow-2xl overflow-hidden select-none pointer-events-auto ${
+        isMobile ? 'bg-zinc-950/95' : 'bg-zinc-950/90 backdrop-blur-md'
+      } ${className}`}
     >
       {/* Header: District + Radar/Map Mode Toggle */}
       <div className="px-2 py-1 border-b border-zinc-800/80 flex items-center justify-between gap-1 bg-zinc-900/70">

@@ -15,7 +15,7 @@
     "noUnusedLocals": false,
     "noUnusedParameters": false,
     "noFallthroughCasesInSwitch": true,
-    "types": ["@webgpu/types", "node"]
+    "types": ["@webgpu/types", "node", "vite/client"]
   },
   "include": ["src", "server.ts", "vite.config.ts"]
 }

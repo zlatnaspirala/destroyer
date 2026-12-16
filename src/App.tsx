@@ -11,19 +11,35 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { BackendWorkspaceEditor } from './components/BackendWorkspaceEditor';
 import { FreeAssetsModal } from './components/FreeAssetsModal';
-import { Navigation } from './components/Navigation';
+import { ActiveSceneMode, Navigation } from './components/Navigation';
 import { ObjectPropertiesPanel } from './components/ObjectPropertiesPanel';
+import { PWAStatusBanner } from './components/PWAInstallButton';
 import { SystemPanel } from './components/SystemPanel';
 import { ViewportHUD } from './components/ViewportHUD';
 import { DestroyerEngine, isMobileBrowser } from './engine/DestroyerEngine';
+import { VolumetricCubeDemo } from './engine/examples/VolumetricCubeDemo';
 import { Free3DAssetEntry } from './engine/loaders/FreeAssetCatalog';
 import { EngineStats } from './engine/core/Types';
-import { AlertTriangle, RefreshCw, Smartphone, Cpu, Sliders, X } from 'lucide-react';
+import { AlertTriangle, RefreshCw, Smartphone, Cpu, Sliders, Sun, Play, Pause, X } from 'lucide-react';
+
+function resolveInitialScene(): ActiveSceneMode {
+  if (typeof window === 'undefined') return 'destroyer';
+  const params = new URLSearchParams(window.location.search);
+  const q = params.get('demo') || params.get('example');
+  return q === 'volumetric-cube' || q === 'volumetric_cube' ? 'volumetric_cube' : 'destroyer';
+}
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const engineRef = useRef<DestroyerEngine | null>(null);
+  const demoRef = useRef<VolumetricCubeDemo | null>(null);
   const isInitializingRef = useRef(false);
+  const prevEnergyRef = useRef(1.0);
+  const [isMobileDevice, setIsMobileDevice] = useState<boolean>(() => isMobileBrowser());
+  const [activeScene, setActiveScene] = useState<ActiveSceneMode>(() => resolveInitialScene());
+  const [demoCubeRotating, setDemoCubeRotating] = useState(true);
+  const [demoVolumetricOn, setDemoVolumetricOn] = useState(true);
+  const [demoFps, setDemoFps] = useState(60);
 
   // Main-view panel dock visibility
   const [showLeftPanel, setShowLeftPanel] = useState<boolean>(false);
@@ -162,6 +178,14 @@ export default function App() {
     setIsEngineReady(false);
     setIsDeviceLost(false);
 
+    if (demoRef.current) {
+      try {
+        demoRef.current.dispose();
+      } catch {
+        // ignore
+      }
+      demoRef.current = null;
+    }
     if (engineRef.current) {
       try {
         engineRef.current.stop();
@@ -181,27 +205,74 @@ export default function App() {
 
   // Trigger engine resize safely
   const triggerResize = useCallback(() => {
-    if (canvasRef.current && engineRef.current && !engineRef.current.isDeviceLost) {
-      const rect = canvasRef.current.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
+    setIsMobileDevice(isMobileBrowser());
+    if (!canvasRef.current) return;
+    const rect = canvasRef.current.getBoundingClientRect();
+    if (activeScene === 'volumetric_cube' && demoRef.current) {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(1, Math.floor((rect.width || window.innerWidth || 800) * dpr));
+      const h = Math.max(1, Math.floor((rect.height || window.innerHeight || 600) * dpr));
+      demoRef.current.resize(w, h);
+    } else if (engineRef.current && !engineRef.current.isDeviceLost) {
+      const dpr = engineRef.current.getEffectiveDpr();
       const w = Math.max(1, Math.floor((rect.width || window.innerWidth || 800) * dpr));
       const h = Math.max(1, Math.floor((rect.height || window.innerHeight || 600) * dpr));
       canvasRef.current.width = w;
       canvasRef.current.height = h;
       engineRef.current.resize(w, h);
     }
-  }, []);
+  }, [activeScene]);
 
-  // Initialize engine
+  // Initialize selected WebGPU scene (Destroyer is default)
   useEffect(() => {
     let cancelled = false;
     let statsInterval: any = null;
 
+    setInitError(null);
+    setIsEngineReady(false);
+    setIsDeviceLost(false);
+
     const runInit = async () => {
-      if (!canvasRef.current || engineRef.current || isInitializingRef.current || cancelled) return;
+      if (!canvasRef.current || isInitializingRef.current || cancelled) return;
       isInitializingRef.current = true;
 
       try {
+        if (activeScene === 'volumetric_cube') {
+          const demo = new VolumetricCubeDemo();
+          demo.onDeviceLost = () => {
+            setIsDeviceLost(true);
+          };
+          demo.onStatsUpdate = (s) => {
+            if (!cancelled) {
+              setDemoFps(s.fps);
+              setDemoCubeRotating(s.cubeRotating);
+              setDemoVolumetricOn(s.volumetricEnabled);
+            }
+          };
+
+          const res = await demo.init(canvasRef.current);
+          if (cancelled) {
+            try { demo.dispose(); } catch { /* ignore */ }
+            isInitializingRef.current = false;
+            return;
+          }
+
+          if (!res.success) {
+            setInitError(res.error || 'Failed to initialize WebGPU demo.');
+            isInitializingRef.current = false;
+            return;
+          }
+
+          demoRef.current = demo;
+          demo.start();
+          setDemoCubeRotating(demo.cubeRotating);
+          setDemoVolumetricOn(demo.volumetricEnabled);
+          setIsEngineReady(true);
+          setIsDeviceLost(false);
+          isInitializingRef.current = false;
+          return;
+        }
+
         const engine = new DestroyerEngine();
 
         // Listen for device lost
@@ -222,6 +293,7 @@ export default function App() {
           } catch {
             // ignore
           }
+          isInitializingRef.current = false;
           return;
         }
 
@@ -243,13 +315,17 @@ export default function App() {
         setActiveNpcSource(engine.activeNpcSourceLabel);
         isInitializingRef.current = false;
 
-        // Periodic stats update
+        // Periodic stats update (250ms mobile / 100ms desktop)
         statsInterval = setInterval(() => {
           if (engineRef.current && !cancelled) {
             setStats({ ...engineRef.current.stats });
-            setPlayerEnergy(engineRef.current.getPlayerEnergy());
+            const nextEnergy = engineRef.current.getPlayerEnergy();
+            if (Math.abs(nextEnergy - prevEnergyRef.current) >= 0.01) {
+              prevEnergyRef.current = nextEnergy;
+              setPlayerEnergy(nextEnergy);
+            }
           }
-        }, 100);
+        }, isMobileBrowser() ? 250 : 100);
       } catch (err: any) {
         console.error('Engine init crash:', err);
         if (!cancelled) setInitError(err?.message || String(err));
@@ -271,6 +347,14 @@ export default function App() {
       cancelled = true;
       isInitializingRef.current = false;
       if (statsInterval) clearInterval(statsInterval);
+      if (demoRef.current) {
+        try {
+          demoRef.current.dispose();
+        } catch {
+          // ignore
+        }
+        demoRef.current = null;
+      }
       if (engineRef.current) {
         try {
           engineRef.current.stop();
@@ -281,7 +365,7 @@ export default function App() {
         engineRef.current = null;
       }
     };
-  }, [initRetryKey]);
+  }, [initRetryKey, activeScene]);
 
   // Handle visibility changes (reconnect on tab switch)
   useEffect(() => {
@@ -450,7 +534,18 @@ export default function App() {
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
-    if (!pointerState.current.isDown || !engineRef.current || engineRef.current.isDeviceLost) return;
+    if (!pointerState.current.isDown) return;
+
+    if (activeScene === 'volumetric_cube' && demoRef.current) {
+      const dx = e.clientX - pointerState.current.lastX;
+      const dy = e.clientY - pointerState.current.lastY;
+      pointerState.current.lastX = e.clientX;
+      pointerState.current.lastY = e.clientY;
+      demoRef.current.camera.orbit(-dx * 0.008, -dy * 0.008);
+      return;
+    }
+
+    if (!engineRef.current || engineRef.current.isDeviceLost) return;
 
     pointerState.current.lastX = e.clientX;
     pointerState.current.lastY = e.clientY;
@@ -458,7 +553,7 @@ export default function App() {
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
-    if (pointerState.current.isDown && engineRef.current && canvasRef.current) {
+    if (activeScene === 'destroyer' && pointerState.current.isDown && engineRef.current && canvasRef.current) {
       const distMoved = Math.hypot(e.clientX - pointerState.current.startX, e.clientY - pointerState.current.startY);
       if (distMoved < 8) {
         const rect = canvasRef.current.getBoundingClientRect();
@@ -479,6 +574,10 @@ export default function App() {
   };
 
   const handleWheel = (e: React.WheelEvent) => {
+    if (activeScene === 'volumetric_cube' && demoRef.current) {
+      demoRef.current.camera.zoom(e.deltaY * 0.015);
+      return;
+    }
     if (!engineRef.current || engineRef.current.isDeviceLost) return;
     const delta = e.deltaY * 0.02;
     engineRef.current.playerController.handleZoom(delta);
@@ -492,6 +591,10 @@ export default function App() {
   };
 
   const handleResetCamera = () => {
+    if (activeScene === 'volumetric_cube' && demoRef.current) {
+      demoRef.current.resetCamera();
+      return;
+    }
     if (engineRef.current) {
       engineRef.current.playerController.cameraTheta = 0.0;
       engineRef.current.playerController.cameraPhi = 1.25;
@@ -499,10 +602,22 @@ export default function App() {
     }
   };
 
+  const handleSelectScene = (scene: ActiveSceneMode) => {
+    if (scene === activeScene) return;
+    if (scene !== 'destroyer') {
+      setShowLeftPanel(false);
+      setShowRightPanel(false);
+      setShowFreeAssetsModal(false);
+    }
+    setActiveScene(scene);
+  };
+
   return (
     <div className="flex flex-col h-[100dvh] w-full bg-zinc-950 text-zinc-100 overflow-hidden select-none font-sans">
       {/* Top Navigation Bar with Direct Panel Toggles */}
       <Navigation
+        activeScene={activeScene}
+        onSelectScene={handleSelectScene}
         showLeftPanel={showLeftPanel}
         onToggleLeftPanel={() => setShowLeftPanel((prev) => !prev)}
         showRightPanel={showRightPanel}
@@ -512,15 +627,18 @@ export default function App() {
         onResetCamera={handleResetCamera}
         onSpawnCube={handleSpawnCube}
         onOpenFreeAssets={() => setShowFreeAssetsModal(true)}
-        fps={stats.fps}
+        fps={activeScene === 'volumetric_cube' ? demoFps : stats.fps}
         subgroupsActive={stats.subgroupsActive}
+        isMobile={isMobileDevice}
       />
 
       {/* Main View Area: Docked Panels around the Continuously Running 3D Canvas */}
       <div className="flex-1 flex overflow-hidden relative">
-        {/* LEFT PANEL: Scene Hierarchy & Outliner (Responsive floating drawer on mobile) */}
-        {showLeftPanel && (
-          <aside className="md:relative absolute left-0 top-0 bottom-0 w-72 max-w-[85vw] h-full shrink-0 z-30 border-r border-zinc-800 bg-zinc-950/95 flex flex-col shadow-2xl backdrop-blur-md">
+        {/* LEFT PANEL: Scene Hierarchy & Outliner (Desktop only; Destroyer scene) */}
+        {!isMobileDevice && activeScene === 'destroyer' && showLeftPanel && (
+          <aside
+            className="md:relative absolute left-0 top-0 bottom-0 w-72 max-w-[85vw] h-full shrink-0 z-30 border-r border-zinc-800 bg-zinc-950/95 backdrop-blur-md flex flex-col shadow-2xl"
+          >
             <div className="h-9 px-3 border-b border-zinc-800/80 flex items-center justify-between bg-zinc-900/60 shrink-0">
               <span className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
                 Hierarchy Outliner
@@ -638,7 +756,11 @@ export default function App() {
 
           {/* Device Lost Alert Banner */}
           {isDeviceLost && (
-            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-50 bg-amber-950/95 border border-amber-500/80 rounded-xl px-4 py-3 shadow-2xl backdrop-blur-md flex items-center gap-3.5 text-xs max-w-md w-[92%] font-sans">
+            <div
+              className={`absolute top-3 left-1/2 -translate-x-1/2 z-50 bg-amber-950/95 border border-amber-500/80 rounded-xl px-4 py-3 shadow-2xl flex items-center gap-3.5 text-xs max-w-md w-[92%] font-sans ${
+                isMobileDevice ? '' : 'backdrop-blur-md'
+              }`}
+            >
               <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
               <div className="flex-1 min-w-0">
                 <div className="font-bold text-amber-100">WebGPU Device Reset</div>
@@ -696,8 +818,8 @@ export default function App() {
             </div>
           )}
 
-          {/* Live Telemetry HUD Overlay */}
-          {isEngineReady && !isDeviceLost && (
+          {/* Live Telemetry HUD Overlay (Destroyer Game Scene) */}
+          {isEngineReady && !isDeviceLost && activeScene === 'destroyer' && (
             <>
               <ViewportHUD
                 stats={stats}
@@ -787,10 +909,15 @@ export default function App() {
                   }
                 }}
                 getMinimapSnapshot={() => engineRef.current?.getMinimapSnapshot() ?? null}
+                isMobile={isMobileDevice}
               />
 
               {/* Energy Bar Overlay (Discrete Gray Style) */}
-              <div className="absolute bottom-6 left-1/2 -translate-x-1/2 w-48 h-1.5 bg-zinc-800/80 rounded-full overflow-hidden border border-zinc-700/50 backdrop-blur shadow-lg z-20 pointer-events-none">
+              <div
+                className={`absolute bottom-6 left-1/2 -translate-x-1/2 w-48 h-1.5 rounded-full overflow-hidden border border-zinc-700/50 shadow-lg z-20 pointer-events-none ${
+                  isMobileDevice ? 'bg-zinc-800/95' : 'bg-zinc-800/80 backdrop-blur'
+                }`}
+              >
                 <div 
                   className="h-full bg-cyan-500/80 transition-all duration-150 ease-out shadow-[0_0_8px_rgba(6,182,212,0.4)]"
                   style={{ width: `${playerEnergy * 100}%` }}
@@ -798,11 +925,55 @@ export default function App() {
               </div>
             </>
           )}
+
+          {/* Minimal Volumetric Cube Example Overlay */}
+          {isEngineReady && !isDeviceLost && activeScene === 'volumetric_cube' && (
+            <div className="absolute bottom-4 left-4 right-4 sm:right-auto z-20 flex flex-wrap items-center gap-2 bg-zinc-950/90 border border-zinc-800 rounded-xl px-3.5 py-2.5 shadow-xl text-xs max-w-lg">
+              <div className="mr-2">
+                <div className="font-bold text-white">Ground + Rotating Cube + Volumetric Light</div>
+                <div className="text-[11px] text-zinc-400">Drag to orbit · Scroll to zoom</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (demoRef.current) {
+                    setDemoCubeRotating(demoRef.current.toggleCubeRotation());
+                  }
+                }}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium border transition-colors ${
+                  demoCubeRotating
+                    ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-300'
+                    : 'bg-zinc-900 border-zinc-700 text-zinc-300'
+                }`}
+              >
+                {demoCubeRotating ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                <span>{demoCubeRotating ? 'Pause Cube' : 'Spin Cube'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (demoRef.current) {
+                    setDemoVolumetricOn(demoRef.current.toggleVolumetricLight());
+                  }
+                }}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium border transition-colors ${
+                  demoVolumetricOn
+                    ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
+                    : 'bg-zinc-900 border-zinc-700 text-zinc-300'
+                }`}
+              >
+                <Sun className="w-3.5 h-3.5" />
+                <span>{demoVolumetricOn ? 'Volumetric: ON' : 'Volumetric: OFF'}</span>
+              </button>
+            </div>
+          )}
         </main>
 
-        {/* RIGHT PANEL: System & Graphics Controls OR Object Inspector (Responsive floating drawer on mobile) */}
-        {showRightPanel && (
-          <aside className="md:relative absolute right-0 top-0 bottom-0 w-80 lg:w-96 max-w-[90vw] h-full shrink-0 z-30 border-l border-zinc-800 bg-zinc-950/95 flex flex-col shadow-2xl backdrop-blur-md">
+        {/* RIGHT PANEL: System & Graphics Controls OR Object Inspector (Desktop only; Destroyer scene) */}
+        {!isMobileDevice && activeScene === 'destroyer' && showRightPanel && (
+          <aside
+            className="md:relative absolute right-0 top-0 bottom-0 w-80 lg:w-96 max-w-[90vw] h-full shrink-0 z-30 border-l border-zinc-800 bg-zinc-950/95 backdrop-blur-md flex flex-col shadow-2xl"
+          >
             {/* Header with Tab Switcher */}
             <div className="h-10 px-2 border-b border-zinc-800/80 flex items-center justify-between bg-zinc-900/60 shrink-0">
               <div className="flex items-center gap-1 bg-zinc-950/80 p-0.5 rounded-lg border border-zinc-800/60">
@@ -874,6 +1045,8 @@ export default function App() {
         onUploadNpcGLB={(buf, name) => void handleUploadNpcGLB(buf, name)}
         activeNpcSource={activeNpcSource}
       />
+
+      <PWAStatusBanner />
     </div>
   );
 }
